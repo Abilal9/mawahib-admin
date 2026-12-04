@@ -18,6 +18,7 @@ const TARGETS: Array<{ id: ReportTargetFilter; label: string }> = [
   { id: 'engagement_review', label: 'Review' },
   { id: 'job_listing', label: 'Job' },
   { id: 'service_offering', label: 'Service' },
+  { id: 'story', label: 'Story' },
 ]
 
 const ACTION_HELP: Record<StaffReportDetail['status'], string> = {
@@ -289,6 +290,7 @@ export function ReportDetail({
       <section className="report-panel">
         <h2>Reported content</h2>
         <ContentPanel report={report} />
+        {report.targetType === 'story' ? <StoryEvidence storyId={report.targetId} records={records} /> : null}
       </section>
       <section className="report-panel report-complaint">
         <h2>Complaint</h2>
@@ -507,10 +509,16 @@ function ContentVisibility({
   const [confirmed, setConfirmed] = useState(false)
   const [pending, setPending] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
-  if (!moderation || (report.targetType !== 'post' && report.targetType !== 'post_comment')) return null
+  if (!moderation || (report.targetType !== 'post' && report.targetType !== 'post_comment' && report.targetType !== 'story')) return null
   const current = moderation
   const nextHidden = !current.hidden
-  const label = current.hidden ? 'Restore content' : 'Hide content'
+  const label = report.targetType === 'story'
+    ? current.hidden
+      ? 'Restore story'
+      : 'Hide story'
+    : current.hidden
+      ? 'Restore content'
+      : 'Hide content'
   async function submit() {
     const text = reason.trim()
     if (pending || !confirmed || text.length < 1 || text.length > 500) return
@@ -612,6 +620,18 @@ function ContentPanel({ report }: { report: StaffReportDetail }) {
       <>
         <p>Job: {textField(job, 'title') || 'Untitled'} · Business status: {state === 'deleted' ? 'Deleted' : textField(job, 'status')}</p>
         <p>Staff visibility: {flagField(job, 'staffHidden') ? 'Hidden by Mawahib' : 'Not hidden'}</p>
+      </>
+    )
+  }
+  const story = objectField(target, 'story')
+  if (story) {
+    const evidence = objectField(story, 'evidence')
+    const evidenceState = evidence ? textField(evidence, 'state') : 'unavailable'
+    return (
+      <>
+        <p>Story by {textField(story, 'authorName') || 'Unavailable'} · {state === 'deleted' ? 'Deleted by the author' : 'On record'}</p>
+        <p>Staff visibility: {flagField(story, 'hidden') ? 'Hidden by Mawahib' : 'Not hidden'}</p>
+        <p>Evidence: {evidenceLabel(evidenceState)}</p>
       </>
     )
   }
@@ -723,7 +743,51 @@ function labelAction(value: string): string {
   if (value === 'job_restored') return 'Restore job'
   if (value === 'service_hidden') return 'Hide service'
   if (value === 'service_restored') return 'Restore service'
+  if (value === 'story_hidden') return 'Hide story'
+  if (value === 'story_restored') return 'Restore story'
   return value
+}
+
+function evidenceLabel(state: string): string {
+  if (state === 'available') return 'Available to authorized staff'
+  if (state === 'removal_pending') return 'Removal is pending. A new copy cannot be requested after the file is gone.'
+  if (state === 'removed') return 'Removed. Reopening a report cannot recover this file.'
+  if (state === 'outside_window') return 'Outside the evidence window'
+  return 'Not available'
+}
+
+function StoryEvidence({
+  storyId,
+  records,
+}: {
+  storyId: string
+  records: AdminRecords
+}) {
+  const [url, setUrl] = useState<string | null>(null)
+  const [note, setNote] = useState<string | null>(null)
+  useEffect(() => {
+    let created: string | null = null
+    let live = true
+    void records.storyEvidence(storyId).then((result) => {
+      if (!result.ok) {
+        if (live) setNote(result.kind === 'removed' ? evidenceLabel('removed') : evidenceLabel('unavailable'))
+        return
+      }
+      created = URL.createObjectURL(result.blob)
+      if (!live) {
+        URL.revokeObjectURL(created)
+        return
+      }
+      setUrl(created)
+    })
+    return () => {
+      live = false
+      if (created) URL.revokeObjectURL(created)
+    }
+  }, [records, storyId])
+  if (note) return <p>{note}</p>
+  if (!url) return <p>Loading story evidence.</p>
+  return <img src={url} alt="Reported story evidence" style={{ maxWidth: '100%', maxHeight: 480 }} />
 }
 
 function formatWhen(value: string): string {

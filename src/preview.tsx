@@ -387,6 +387,9 @@ function previewRecords(mode: string): AdminRecords {
     async setContentVisibility() {
       return { ok: false, kind: 'unavailable' }
     },
+    async storyEvidence() {
+      return { ok: false, kind: 'unavailable' }
+    },
     async jobs() {
       return { ok: true, data: { items: [], nextCursor: null, total: 0, matchCount: 0 } }
     },

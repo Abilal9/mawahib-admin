@@ -140,6 +140,9 @@ function records(partial: Partial<AdminRecords> = {}): AdminRecords {
     async setContentVisibility() {
       return { ok: false as const, kind: 'unavailable' as const }
     },
+    async storyEvidence() {
+      return { ok: false as const, kind: 'unavailable' as const }
+    },
     async jobs() {
       return { ok: true as const, data: { items: [], nextCursor: null, total: 0, matchCount: 0 } }
     },

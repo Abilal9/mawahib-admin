@@ -204,7 +204,9 @@ export function createAdminRecords(apiBaseUrl: string, readAccessToken: () => Pr
             ? `/admin/engagement-reviews/${encodeURIComponent(id)}/moderation`
             : kind === 'job'
               ? `/admin/job-listings/${encodeURIComponent(id)}/moderation`
-              : `/admin/service-offerings/${encodeURIComponent(id)}/moderation`
+              : kind === 'story'
+                ? `/admin/stories/${encodeURIComponent(id)}/moderation`
+                : `/admin/service-offerings/${encodeURIComponent(id)}/moderation`
       try {
         const response = await send(path, {
           method: 'POST',
@@ -215,6 +217,23 @@ export function createAdminRecords(apiBaseUrl: string, readAccessToken: () => Pr
       } catch (error) {
         if (error instanceof MissingToken) return { ok: false, kind: 'expired' }
         return { ok: false, kind: 'uncertain' }
+      }
+    },
+    async storyEvidence(id) {
+      try {
+        const response = await send(`/admin/stories/${encodeURIComponent(id)}/evidence`, {
+          method: 'GET',
+          headers: { Accept: 'image/jpeg, image/png, image/webp' },
+        })
+        if (response.status === 401) return { ok: false, kind: 'expired' as const }
+        if (response.status === 403) return { ok: false, kind: 'denied' as const }
+        if (response.status === 410) return { ok: false, kind: 'removed' as const }
+        if (!response.ok) return { ok: false, kind: 'unavailable' as const }
+        const blob = await response.blob()
+        return { ok: true as const, blob, mimeType: response.headers.get('content-type') ?? blob.type }
+      } catch (error) {
+        if (error instanceof MissingToken) return { ok: false, kind: 'expired' as const }
+        return { ok: false, kind: 'unavailable' as const }
       }
     },
     marketplaceSummary() {

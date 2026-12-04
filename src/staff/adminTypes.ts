@@ -133,7 +133,7 @@ export type DisputeResolutionInput = {
 
 export type StaffReportSummary = {
   id: string
-  targetType: 'post_comment' | 'work_request' | 'user' | 'post' | 'engagement_review' | 'job_listing' | 'service_offering'
+  targetType: 'post_comment' | 'work_request' | 'user' | 'post' | 'engagement_review' | 'job_listing' | 'service_offering' | 'story'
   reason: string
   status: 'open' | 'resolved' | 'dismissed'
   createdAt: string
@@ -146,7 +146,7 @@ export type StaffReportSummary = {
 
 export type StaffReportDetail = {
   id: string
-  targetType: 'post_comment' | 'work_request' | 'user' | 'post' | 'engagement_review' | 'job_listing' | 'service_offering'
+  targetType: 'post_comment' | 'work_request' | 'user' | 'post' | 'engagement_review' | 'job_listing' | 'service_offering' | 'story'
   targetId: string
   reason: string
   details: string | null
@@ -158,7 +158,7 @@ export type StaffReportDetail = {
   targetCounts: TargetReportCounts | null
   target: Record<string, unknown>
   contentModeration: {
-    kind: 'post' | 'comment' | 'review' | 'job' | 'service'
+    kind: 'post' | 'comment' | 'review' | 'job' | 'service' | 'story'
     targetId: string
     postId?: string
     hidden: boolean
@@ -183,7 +183,7 @@ export type StaffReportDetail = {
 }
 
 export type ReportStatusFilter = 'open' | 'resolved' | 'dismissed'
-export type ReportTargetFilter = 'post_comment' | 'work_request' | 'user' | 'post' | 'engagement_review' | 'job_listing' | 'service_offering'
+export type ReportTargetFilter = 'post_comment' | 'work_request' | 'user' | 'post' | 'engagement_review' | 'job_listing' | 'service_offering' | 'story'
 
 export type TargetReportCounts = {
   openReportCount: number
@@ -336,10 +336,14 @@ export type AdminRecords = {
     input: { status: 'open' | 'resolved' | 'dismissed'; expectedStatus: 'open' | 'resolved' | 'dismissed'; note: string },
   ): Promise<AdminResult<{ id: string; status: string }>>
   setContentVisibility(
-    kind: 'post' | 'comment' | 'review' | 'job' | 'service',
+    kind: 'post' | 'comment' | 'review' | 'job' | 'service' | 'story',
     id: string,
     input: { hidden: boolean; expectedVersion: number; reason: string },
   ): Promise<AdminResult<{ outcome: 'changed' | 'unchanged'; hidden: boolean; hiddenAt: string | null; version: number }>>
+  storyEvidence(id: string): Promise<
+    | { ok: true; blob: Blob; mimeType: string }
+    | { ok: false; kind: 'expired' | 'denied' | 'removed' | 'unavailable' }
+  >
   marketplaceSummary(): Promise<AdminResult<{ totalJobs: number; totalEngagements: number }>>
   jobs(query: MarketplaceQuery): Promise<AdminResult<MarketplacePage<StaffJobListItem>>>
   job(id: string): Promise<AdminResult<StaffJobDetail>>
