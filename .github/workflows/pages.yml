@@ -29,6 +29,8 @@ jobs:
           # Browser-safe staff project address and API base. The publishable
           # key stays in Actions secrets. A missing key leaves the portal on
           # the configuration screen and does not grant staff access.
+          # Current Pages destination remains the shared staging stack.
+          VITE_APP_ENV: staging
           VITE_SUPABASE_URL: https://rjqazivpwvhztgfbqjkq.supabase.co
           VITE_API_BASE_URL: https://mawahib-backend-production.up.railway.app/api/v1
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
