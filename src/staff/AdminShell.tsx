@@ -79,6 +79,7 @@ export function AdminShell({
   const [reload, setReload] = useState(0)
   const requestId = useRef(0)
   const revisionRef = useRef<number | null>(null)
+  const pendingScrollY = useRef<number | null>(null)
   const searchId = useId()
 
   useEffect(() => {
@@ -237,7 +238,7 @@ export function AdminShell({
       }
       setRoute(result.route)
       if (result.route.name === 'users') setQuery(result.route.query)
-      requestAnimationFrame(() => window.scrollTo(0, result.scrollY))
+      pendingScrollY.current = result.scrollY
     }
     window.addEventListener('popstate', onPop)
     return () => {
@@ -281,7 +282,18 @@ export function AdminShell({
 
   if (view.name === 'dispute' && view.record) revisionRef.current = view.record.case.revision
 
-  async function refreshDispute() {
+  useEffect(() => {
+    if (pendingScrollY.current == null) return
+    const loading =
+      view.name === 'loading' ||
+      ('phase' in view && view.phase === 'loading')
+    if (loading) return
+    const y = pendingScrollY.current
+    pendingScrollY.current = null
+    requestAnimationFrame(() => window.scrollTo(0, y))
+  }, [view])
+
+  async function refreshDispute(options?: { clearNotice?: boolean }) {
     if (route.name !== 'dispute') return
     const result = await records.disputeCase(route.id)
     if (!result.ok) {
@@ -291,7 +303,20 @@ export function AdminShell({
     revisionRef.current = result.data.case.revision
     setView((current) => (
       current.name === 'dispute' && current.id === result.data.case.id
-        ? { ...current, record: result.data, phase: 'ready', notice: null }
+        ? {
+            ...current,
+            record: result.data,
+            phase: 'ready',
+            notice: options?.clearNotice === false ? current.notice : null,
+          }
+        : current
+    ))
+  }
+
+  function setDisputeNotice(caseId: string, notice: string) {
+    setView((current) => (
+      current.name === 'dispute' && current.id === caseId
+        ? { ...current, notice }
         : current
     ))
   }
@@ -318,10 +343,15 @@ export function AdminShell({
     ))
   }
 
-  function mutationResult(result: AdminResult<DisputeMutation>): 'ok' | 'uncertain' | 'conflict' | 'rejected' {
+  function mutationResult(
+    result: AdminResult<DisputeMutation>,
+  ): 'ok' | 'uncertain' | 'conflict' | 'expired' | 'denied' | 'unavailable' | 'rejected' {
     if (result.ok) return 'ok'
     if (result.kind === 'uncertain') return 'uncertain'
     if (result.kind === 'conflict') return 'conflict'
+    if (result.kind === 'expired') return 'expired'
+    if (result.kind === 'denied') return 'denied'
+    if (result.kind === 'unavailable') return 'unavailable'
     return 'rejected'
   }
 
@@ -344,21 +374,14 @@ export function AdminShell({
     const kind = mutationResult(result)
     if (kind !== 'ok' || !result.ok) return kind
     revisionRef.current = result.data.case.revision
-    setView((current) => {
-      if (current.name !== 'dispute' || !current.record || current.record.case.id !== result.data.case.id) return current
-      return {
-        ...current,
-        record: {
-          ...current.record,
-          case: {
-            ...current.record.case,
-            status: result.data.case.status,
-            revision: result.data.case.revision,
-          },
-        },
-      }
-    })
-    await refreshDispute()
+    await refreshDispute({ clearNotice: false })
+    const notice =
+      action === 'start_review'
+        ? 'Review started.'
+        : action === 'reopen'
+          ? 'Case reopened. Work closed by Mawahib stays closed.'
+          : 'Case closed. The engagement status and payments were not changed.'
+    setDisputeNotice(record.case.id, notice)
     return 'ok' as const
   }
 
@@ -385,10 +408,8 @@ export function AdminShell({
     const kind = mutationResult(result)
     if (kind !== 'ok' || !result.ok) return kind
     revisionRef.current = result.data.case.revision
-    await refreshDispute()
-    setView((current) => current.name === 'dispute' && current.id === record.case.id
-      ? { ...current, notice: 'Mawahib closed this work. Payments and invoices were not changed.' }
-      : current)
+    await refreshDispute({ clearNotice: false })
+    setDisputeNotice(record.case.id, 'Mawahib closed this work. Payments and invoices were not changed.')
     return 'ok' as const
   }
 
@@ -409,7 +430,11 @@ export function AdminShell({
     const kind = mutationResult(result)
     if (kind !== 'ok' || !result.ok) return kind
     revisionRef.current = result.data.case.revision
-    await refreshDispute()
+    await refreshDispute({ clearNotice: false })
+    setDisputeNotice(
+      record.case.id,
+      assigneeStaffMemberId ? 'Assignment updated.' : 'Case unassigned.',
+    )
     return 'ok' as const
   }
 
@@ -431,22 +456,30 @@ export function AdminShell({
     const kind = mutationResult(result)
     if (kind !== 'ok' || !result.ok) return kind
     revisionRef.current = result.data.case.revision
-    await refreshDispute()
+    await refreshDispute({ clearNotice: false })
     const status = result.data.engagement?.status
     const success = action === 'follow_up'
       ? 'Follow-up recorded. The engagement stays Disputed and the case is not closed. This is not a completed resolution.'
       : status === 'delivered'
         ? 'The engagement is now Delivered. The client can review it again. Payments and invoices were not changed.'
         : 'The engagement is now In progress. The provider can continue and deliver again. Payments, invoices, and earlier deliveries were not changed.'
-    setView((current) => current.name === 'dispute' && current.id === record.case.id ? { ...current, notice: success } : current)
+    setDisputeNotice(record.case.id, success)
     return 'ok' as const
   }
 
   async function actNote(record: DisputeCaseDetail | null, body: string, key: string) {
     if (!record) return 'rejected' as const
     const result = await records.addDisputeCaseNote(record.case.id, { body, idempotencyKey: key })
-    if (!result.ok) return result.kind === 'uncertain' ? 'uncertain' as const : result.kind === 'conflict' ? 'conflict' as const : 'rejected' as const
-    await refreshDispute()
+    if (!result.ok) {
+      if (result.kind === 'uncertain') return 'uncertain' as const
+      if (result.kind === 'conflict') return 'conflict' as const
+      if (result.kind === 'expired') return 'expired' as const
+      if (result.kind === 'denied') return 'denied' as const
+      if (result.kind === 'unavailable') return 'unavailable' as const
+      return 'rejected' as const
+    }
+    await refreshDispute({ clearNotice: false })
+    setDisputeNotice(record.case.id, 'Internal note saved.')
     return 'ok' as const
   }
 
@@ -648,9 +681,15 @@ export function AdminShell({
             }
             if (result.kind === 'uncertain') {
               const fresh = await refreshEngagement(engagementId)
+              // Do not attribute another operator's closure to this request.
               if (fresh?.closedByMawahib) {
-                setEngagementNotice(engagementId, successNotice)
-                return { ok: true as const, data: { outcome: 'changed' as const } }
+                setEngagementNotice(engagementId, 'Mawahib already closed this work. Nothing else was changed.')
+                return {
+                  ok: false as const,
+                  kind: 'conflict' as const,
+                  code: 'ENGAGEMENT_ALREADY_CLOSED',
+                  message: 'Mawahib already closed this work. Nothing else was changed.',
+                }
               }
               return result
             }
@@ -672,8 +711,13 @@ export function AdminShell({
             if (result.kind === 'uncertain') {
               const fresh = await refreshEngagement(engagementId)
               if (fresh?.cancelledByMawahib) {
-                setEngagementNotice(engagementId, successNotice)
-                return { ok: true as const, data: { outcome: 'changed' as const } }
+                setEngagementNotice(engagementId, 'Mawahib already cancelled this unpaid work.')
+                return {
+                  ok: false as const,
+                  kind: 'conflict' as const,
+                  code: 'ENGAGEMENT_ALREADY_CANCELLED',
+                  message: 'Mawahib already cancelled this unpaid work.',
+                }
               }
               return result
             }
@@ -695,8 +739,13 @@ export function AdminShell({
             if (result.kind === 'uncertain') {
               const fresh = await refreshEngagement(engagementId)
               if (fresh?.staffClosure?.financialFollowUp.state === 'recorded') {
-                setEngagementNotice(engagementId, successNotice)
-                return { ok: true as const, data: { outcome: 'changed' as const } }
+                setEngagementNotice(engagementId, 'Financial follow-up is already recorded.')
+                return {
+                  ok: false as const,
+                  kind: 'conflict' as const,
+                  code: 'FOLLOW_UP_ALREADY_RECORDED',
+                  message: 'Financial follow-up is already recorded.',
+                }
               }
               return result
             }

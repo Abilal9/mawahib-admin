@@ -284,7 +284,7 @@ export function DisputeCaseDetailView({
   )
 }
 
-type ActionResult = 'ok' | 'uncertain' | 'conflict' | 'rejected'
+type ActionResult = 'ok' | 'uncertain' | 'conflict' | 'expired' | 'denied' | 'unavailable' | 'rejected'
 
 const UNCERTAIN_MESSAGE = 'The result is uncertain. Try the action again when you are ready.'
 
@@ -315,6 +315,18 @@ function finishStaffAction(
   setCanRetry(false)
   if (result === 'ok') {
     onSuccess()
+    return
+  }
+  if (result === 'expired') {
+    setMessage('Your session has expired. Sign in again.')
+    return
+  }
+  if (result === 'denied') {
+    setMessage('Staff access is not active for this account.')
+    return
+  }
+  if (result === 'unavailable') {
+    setMessage('The staff service is temporarily unavailable. Nothing was saved. Try again.')
     return
   }
   setMessage(rejected)
