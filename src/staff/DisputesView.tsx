@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import type {
   DisputeCaseDetail,
   DisputeCaseListItem,
@@ -8,7 +8,9 @@ import type {
   DisputeResolutionAction,
   DisputeResolutionOption,
 } from './adminTypes'
-import { LoadingIndicator } from './LoadingIndicator'
+import { fingerprintOf, useActionRequest } from './actionRequest'
+import { assigneeAssignmentExplanation, assigneeMembershipSuffix } from './assigneeStatus'
+import { ButtonSpinner, LoadingIndicator } from './LoadingIndicator'
 import { initiationFrom, type StaffClosureInitiation } from './staffClosureCopy'
 
 const STATUSES: DisputeCaseStatus[] = ['open', 'in_review', 'closed']
@@ -115,7 +117,7 @@ export function DisputeCaseList({
             <div>
               <p><strong>{item.engagement.title}</strong> <span className="status-badge">{STATUS_LABEL[item.status]}</span></p>
               <p>Client: {person(item.client, onOpenUser)} · Provider: {person(item.provider, onOpenUser)}</p>
-              <p>{item.assignee ? `${item.assignee.isSelf ? 'Assigned to me' : `Assigned to ${item.assignee.label}`}${item.assignee.membershipStatus && item.assignee.membershipStatus !== 'active' ? ' (no longer active)' : ''}` : 'Unassigned'}</p>
+              <p>{item.assignee ? `${item.assignee.isSelf ? 'Assigned to me' : `Assigned to ${item.assignee.label}`}${assigneeMembershipSuffix(item.assignee.membershipStatus)}` : 'Unassigned'}</p>
               <p>{item.reason ?? 'No dispute reason is recorded.'}</p>
               <p>Opened {new Date(item.openedAt).toLocaleString()}{item.engagementStillDisputed ? ' · Engagement is still disputed' : ''}</p>
             </div>
@@ -150,14 +152,14 @@ export function DisputeCaseDetailView({
   notice: string | null
   onOpenUser: (id: string) => void
   onViewInvoice: (id: string) => Promise<{ url: string; originalFileName: string } | null>
-  onStartReview: (note: string, key: string) => Promise<ActionResult>
-  onClose: (outcome: DisputeCaseOutcome, note: string, key: string) => Promise<ActionResult>
-  onCloseWork: (reason: string, key: string, initiation: StaffClosureInitiation, financialFollowUpRequired: boolean) => Promise<ActionResult>
-  onReopen: (note: string, key: string) => Promise<ActionResult>
-  onAssign: (staffMemberId: string, note: string, key: string) => Promise<ActionResult>
-  onUnassign: (note: string, key: string) => Promise<ActionResult>
+  onStartReview: (note: string, key: string, expectedRevision: number) => Promise<ActionResult>
+  onClose: (outcome: DisputeCaseOutcome, note: string, key: string, expectedRevision: number) => Promise<ActionResult>
+  onCloseWork: (reason: string, key: string, initiation: StaffClosureInitiation, financialFollowUpRequired: boolean, expectedRevision: number) => Promise<ActionResult>
+  onReopen: (note: string, key: string, expectedRevision: number) => Promise<ActionResult>
+  onAssign: (staffMemberId: string, note: string, key: string, expectedRevision: number) => Promise<ActionResult>
+  onUnassign: (note: string, key: string, expectedRevision: number) => Promise<ActionResult>
   onNote: (body: string, key: string) => Promise<ActionResult>
-  onResolve: (action: DisputeResolutionAction, note: string, key: string) => Promise<ActionResult>
+  onResolve: (action: DisputeResolutionAction, note: string, key: string, expectedRevision: number) => Promise<ActionResult>
   onRefresh: () => Promise<void>
   assignees: Array<{ staffMemberId: string; label: string; isSelf: boolean; conflicted: boolean }>
 }) {
@@ -218,24 +220,30 @@ export function DisputeCaseDetailView({
       </section>
       <section className="demo-panel case-form">
         <h2>Assignment</h2>
-        <p>{assignee ? `${assignee.label}${assignee.membershipStatus !== 'active' ? ' (no longer active)' : ''}${assignee.isSelf ? ' · Assigned to me' : ''}` : 'Unassigned'}</p>
+        <p>{assignee ? `${assignee.label}${assigneeMembershipSuffix(assignee.membershipStatus)}${assignee.isSelf ? ' · Assigned to me' : ''}` : 'Unassigned'}</p>
         {record.viewer.canAct && !record.viewer.allowedActions.some((action) => action === 'start_review' || action === 'note' || action === 'close' || action === 'reopen') ? (
-          <p>{record.assignment.assignee ? `Assigned to ${record.assignment.assignee.label}${record.assignment.assignee.membershipStatus !== 'active' ? ', who is no longer active' : ''}. Only the assigned reviewer can handle this case.` : 'Assign this case to a reviewer before handling it.'}</p>
+          <p>{record.assignment.assignee
+            ? assigneeAssignmentExplanation(
+                record.assignment.assignee.label,
+                record.assignment.assignee.membershipStatus,
+                record.viewer.allowedActions.includes('assign') || record.viewer.allowedActions.includes('unassign'),
+              )
+            : 'Assign this case to a reviewer before handling it.'}</p>
         ) : null}
         {record.viewer.canAct ? <AssignmentForm record={record} assignees={assignees} onAssign={onAssign} onUnassign={onUnassign} onRefresh={onRefresh} /> : null}
       </section>
       <section className="demo-panel case-form">
         <h2>Review</h2>
         <p>Handling status: {STATUS_LABEL[record.case.status]}</p>
-        {record.viewer.allowedActions.includes('start_review') ? <ReviewForm onStartReview={onStartReview} onRefresh={onRefresh} /> : null}
-        {record.viewer.allowedActions.includes('reopen') ? <ReopenForm onReopen={onReopen} onRefresh={onRefresh} /> : null}
+        {record.viewer.allowedActions.includes('start_review') ? <ReviewForm caseId={record.case.id} revision={record.case.revision} onStartReview={onStartReview} onRefresh={onRefresh} /> : null}
+        {record.viewer.allowedActions.includes('reopen') ? <ReopenForm caseId={record.case.id} revision={record.case.revision} onReopen={onReopen} onRefresh={onRefresh} /> : null}
       </section>
       <section className="demo-panel case-form">
         <h2>Internal notes</h2>
         {record.notes.length === 0 ? <p>No internal notes yet.</p> : record.notes.map((note) => (
           <p key={note.id}>{note.kind === 'follow_up' ? 'Follow-up · ' : ''}{note.author.label} · {new Date(note.createdAt).toLocaleString()} · {note.body}</p>
         ))}
-        {record.viewer.allowedActions.includes('note') ? <NoteForm onNote={onNote} onRefresh={onRefresh} /> : null}
+        {record.viewer.allowedActions.includes('note') ? <NoteForm caseId={record.case.id} onNote={onNote} onRefresh={onRefresh} /> : null}
       </section>
       {handlesCase(record) ? (
         <section className="demo-panel case-form">
@@ -246,7 +254,7 @@ export function DisputeCaseDetailView({
           {RESOLUTION_ACTIONS.map((action) => {
             const choice = resolutionChoice(record, action)
             return choice.available
-              ? <ResolutionForm key={action} action={action} onResolve={onResolve} onRefresh={onRefresh} />
+              ? <ResolutionForm key={action} caseId={record.case.id} action={action} revision={record.case.revision} onResolve={onResolve} onRefresh={onRefresh} />
               : choice.reason ? <p key={action}>{RESOLUTION_COPY[action].title}: {choice.reason}</p> : null
           })}
         </section>
@@ -255,14 +263,14 @@ export function DisputeCaseDetailView({
         <section className="demo-panel case-form">
           <h2>Close work</h2>
           <p className="section-note">This closes the work as Closed by Mawahib. It is not client acceptance, a refund, or a payout. Payments and invoices stay unchanged. Closing the case alone does not do this.</p>
-          <CloseWorkForm title={record.engagement.title} onCloseWork={onCloseWork} onRefresh={onRefresh} />
+          <CloseWorkForm caseId={record.case.id} title={record.engagement.title} revision={record.case.revision} onCloseWork={onCloseWork} onRefresh={onRefresh} />
         </section>
       ) : null}
       {record.viewer.canAct && record.viewer.allowedActions.includes('close') ? (
         <section className="demo-panel case-form">
           <h2>Administrative closure</h2>
           <p className="section-note">Closing this case does not change the engagement status, restore an earlier status, or change any payment.</p>
-          <CloseForm onClose={onClose} onRefresh={onRefresh} />
+          <CloseForm caseId={record.case.id} revision={record.case.revision} onClose={onClose} onRefresh={onRefresh} />
         </section>
       ) : null}
       <section className="demo-panel">
@@ -278,42 +286,33 @@ export function DisputeCaseDetailView({
 
 type ActionResult = 'ok' | 'uncertain' | 'conflict' | 'rejected'
 
-function useBoundRequestKey() {
-  const bound = useRef<{ content: string; key: string } | null>(null)
-  return {
-    keyFor(content: string) {
-      if (!bound.current || bound.current.content !== content) {
-        bound.current = { content, key: crypto.randomUUID() }
-      }
-      return bound.current.key
-    },
-    release() {
-      bound.current = null
-    },
-  }
-}
+const UNCERTAIN_MESSAGE = 'The result is uncertain. Try the action again when you are ready.'
 
 function finishStaffAction(
   result: ActionResult,
-  keys: { release: () => void },
+  request: { settle: (outcome: 'uncertain' | 'release') => void; release: () => void },
   setConflict: (value: boolean) => void,
   setMessage: (value: string | null) => void,
-  uncertain: string,
+  setCanRetry: (value: boolean) => void,
   rejected: string,
   onSuccess: () => void,
 ) {
   if (result === 'conflict') {
-    keys.release()
+    request.settle('release')
     setConflict(true)
+    setCanRetry(false)
     setMessage('This case changed. Refresh the case before trying again.')
     return
   }
   setConflict(false)
   if (result === 'uncertain') {
-    setMessage(uncertain)
+    request.settle('uncertain')
+    setCanRetry(true)
+    setMessage(UNCERTAIN_MESSAGE)
     return
   }
-  keys.release()
+  request.settle('release')
+  setCanRetry(false)
   if (result === 'ok') {
     onSuccess()
     return
@@ -324,16 +323,25 @@ function finishStaffAction(
 function ActionFeedback({
   message,
   conflict,
+  canRetry,
+  busy,
+  onRetry,
   onRefresh,
 }: {
   message: string | null
   conflict: boolean
+  canRetry?: boolean
+  busy?: boolean
+  onRetry?: () => void
   onRefresh: () => Promise<void>
 }) {
-  if (!message && !conflict) return null
+  if (!message && !conflict && !canRetry) return null
   return (
     <>
       {message ? <p role="alert">{message}</p> : null}
+      {canRetry && onRetry ? (
+        <button type="button" disabled={busy} aria-busy={busy} onClick={onRetry}>Retry the same request</button>
+      ) : null}
       {conflict ? <button type="button" className="secondary" onClick={() => void onRefresh()}>Refresh case</button> : null}
     </>
   )
@@ -342,33 +350,69 @@ function ActionFeedback({
 function AssignmentForm({ record, assignees, onAssign, onUnassign, onRefresh }: {
   record: DisputeCaseDetail
   assignees: Array<{ staffMemberId: string; label: string; isSelf: boolean; conflicted: boolean }>
-  onAssign: (staffMemberId: string, note: string, key: string) => Promise<ActionResult>
-  onUnassign: (note: string, key: string) => Promise<ActionResult>
+  onAssign: (staffMemberId: string, note: string, key: string, expectedRevision: number) => Promise<ActionResult>
+  onUnassign: (note: string, key: string, expectedRevision: number) => Promise<ActionResult>
   onRefresh: () => Promise<void>
 }) {
+  type Body =
+    | { kind: 'assign'; staffMemberId: string; note: string; expectedRevision: number }
+    | { kind: 'unassign'; note: string; expectedRevision: number }
   const [choice, setChoice] = useState('')
   const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [conflict, setConflict] = useState(false)
-  const keys = useBoundRequestKey()
+  const [canRetry, setCanRetry] = useState(false)
+  const request = useActionRequest<Body>()
   const me = assignees.find((item) => item.isSelf && !item.conflicted)
-  async function submit(content: string, run: (key: string) => Promise<ActionResult>) {
-    if (!reason.trim()) {
+
+  async function submit(body: Body, retry = false) {
+    if (busy || request.busy()) return
+    if (!retry && !body.note.trim()) {
       setMessage('A reason is required for this assignment.')
       setConflict(false)
       return
     }
-    const result = await run(keys.keyFor(content))
-    finishStaffAction(result, keys, setConflict, setMessage, 'The result is uncertain. Try the action again when you are ready.', 'That assignment was not saved.', () => {
-      setReason('')
-      setMessage(null)
+    const fingerprint = fingerprintOf({
+      operation: body.kind === 'assign' ? 'assign' : 'unassign',
+      caseId: record.case.id,
+      staffMemberId: body.kind === 'assign' ? body.staffMemberId : null,
+      note: body.note.trim(),
+      expectedRevision: body.expectedRevision,
     })
+    const started = retry ? request.retrySame() : request.begin(fingerprint, {
+      ...body,
+      note: body.note.trim(),
+    })
+    if (!started) return
+    setBusy(true)
+    setMessage(null)
+    setCanRetry(false)
+    try {
+      const result = started.body.kind === 'assign'
+        ? await onAssign(started.body.staffMemberId, started.body.note, started.key, started.body.expectedRevision)
+        : await onUnassign(started.body.note, started.key, started.body.expectedRevision)
+      finishStaffAction(result, request, setConflict, setMessage, setCanRetry, 'That assignment was not saved.', () => {
+        setReason('')
+        setMessage(null)
+      })
+    } finally {
+      setBusy(false)
+    }
   }
+
   return (
     <>
-      <ActionFeedback message={message} conflict={conflict} onRefresh={async () => { setConflict(false); setMessage(null); await onRefresh() }} />
+      <ActionFeedback
+        message={message}
+        conflict={conflict}
+        canRetry={canRetry}
+        busy={busy}
+        onRetry={() => void submit({ kind: 'unassign', note: reason, expectedRevision: record.case.revision }, true)}
+        onRefresh={async () => { setConflict(false); setMessage(null); setCanRetry(false); request.release(); await onRefresh() }}
+      />
       <label>Operator
-        <select value={choice} onChange={(event) => setChoice(event.target.value)}>
+        <select value={choice} disabled={busy} onChange={(event) => { setChoice(event.target.value); setCanRetry(false) }}>
           <option value="">Choose an operator</option>
           {assignees.filter((item) => !item.conflicted).map((item) => (
             <option key={item.staffMemberId} value={item.staffMemberId}>{item.label}{item.isSelf ? ' (you)' : ''}</option>
@@ -376,131 +420,278 @@ function AssignmentForm({ record, assignees, onAssign, onUnassign, onRefresh }: 
         </select>
       </label>
       <label>Reason for this assignment
-        <textarea value={reason} onChange={(event) => setReason(event.target.value)} />
+        <textarea value={reason} disabled={busy} onChange={(event) => { setReason(event.target.value); setCanRetry(false) }} />
       </label>
       <div className="actions">
-        {me ? <button type="button" className="secondary" onClick={() => void submit(`assign:${me.staffMemberId}:${reason}`, (key) => onAssign(me.staffMemberId, reason, key))}>Assign to me</button> : null}
-        <button type="button" disabled={!choice} onClick={() => void submit(`assign:${choice}:${reason}`, (key) => onAssign(choice, reason, key))}>{record.assignment.assignee ? 'Reassign' : 'Assign'}</button>
-        {record.viewer.allowedActions.includes('unassign') ? <button type="button" className="secondary" onClick={() => void submit(`unassign:${reason}`, (key) => onUnassign(reason, key))}>Unassign</button> : null}
+        {me ? (
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            aria-busy={busy}
+            onClick={() => void submit({ kind: 'assign', staffMemberId: me.staffMemberId, note: reason, expectedRevision: record.case.revision })}
+          >
+            {busy ? <ButtonSpinner /> : null}
+            Assign to me
+          </button>
+        ) : null}
+        <button
+          type="button"
+          disabled={!choice || busy}
+          aria-busy={busy}
+          onClick={() => void submit({ kind: 'assign', staffMemberId: choice, note: reason, expectedRevision: record.case.revision })}
+        >
+          {busy ? <ButtonSpinner /> : null}
+          {record.assignment.assignee ? 'Reassign' : 'Assign'}
+        </button>
+        {record.viewer.allowedActions.includes('unassign') ? (
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            aria-busy={busy}
+            onClick={() => void submit({ kind: 'unassign', note: reason, expectedRevision: record.case.revision })}
+          >
+            {busy ? <ButtonSpinner /> : null}
+            Unassign
+          </button>
+        ) : null}
       </div>
     </>
   )
 }
 
-function ReviewForm({ onStartReview, onRefresh }: {
-  onStartReview: (note: string, key: string) => Promise<ActionResult>
+function ReviewForm({ caseId, revision, onStartReview, onRefresh }: {
+  caseId: string
+  revision: number
+  onStartReview: (note: string, key: string, expectedRevision: number) => Promise<ActionResult>
   onRefresh: () => Promise<void>
 }) {
+  type Body = { note: string; expectedRevision: number }
   const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [conflict, setConflict] = useState(false)
-  const keys = useBoundRequestKey()
-  async function submit() {
-    if (!note.trim()) {
+  const [canRetry, setCanRetry] = useState(false)
+  const request = useActionRequest<Body>()
+
+  async function submit(retry = false) {
+    if (busy || request.busy()) return
+    if (!retry && !note.trim()) {
       setMessage('A note is required to start review.')
       setConflict(false)
       return
     }
-    const result = await onStartReview(note, keys.keyFor(`review:${note}`))
-    finishStaffAction(result, keys, setConflict, setMessage, 'The result is uncertain. Try the action again when you are ready.', 'Review was not started.', () => {
-      setNote('')
-      setMessage(null)
-    })
+    const body = { note: note.trim(), expectedRevision: revision }
+    const fingerprint = fingerprintOf({ operation: 'start_review', caseId, note: body.note, expectedRevision: body.expectedRevision })
+    const started = retry ? request.retrySame() : request.begin(fingerprint, body)
+    if (!started) return
+    setBusy(true)
+    setMessage(null)
+    setCanRetry(false)
+    try {
+      const result = await onStartReview(started.body.note, started.key, started.body.expectedRevision)
+      finishStaffAction(result, request, setConflict, setMessage, setCanRetry, 'Review was not started.', () => {
+        setNote('')
+        setMessage(null)
+      })
+    } finally {
+      setBusy(false)
+    }
   }
+
   return (
     <>
       <p className="section-note">A review note is required. Assignment does not happen when this action is used.</p>
-      <ActionFeedback message={message} conflict={conflict} onRefresh={async () => { setConflict(false); setMessage(null); await onRefresh() }} />
+      <ActionFeedback
+        message={message}
+        conflict={conflict}
+        canRetry={canRetry}
+        busy={busy}
+        onRetry={() => void submit(true)}
+        onRefresh={async () => { setConflict(false); setMessage(null); setCanRetry(false); request.release(); await onRefresh() }}
+      />
       <label>Review note
-        <textarea value={note} onChange={(event) => setNote(event.target.value)} />
+        <textarea value={note} disabled={busy} onChange={(event) => { setNote(event.target.value); setCanRetry(false) }} />
       </label>
       <div className="actions">
-        <button type="button" onClick={() => void submit()}>Start review</button>
+        <button type="button" disabled={busy} aria-busy={busy} onClick={() => void submit(false)}>
+          {busy ? <ButtonSpinner /> : null}
+          Start review
+        </button>
       </div>
     </>
   )
 }
 
-function NoteForm({ onNote, onRefresh }: {
+function NoteForm({ caseId, onNote, onRefresh }: {
+  caseId: string
   onNote: (body: string, key: string) => Promise<ActionResult>
   onRefresh: () => Promise<void>
 }) {
+  type Body = { body: string }
   const [body, setBody] = useState('')
+  const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [conflict, setConflict] = useState(false)
-  const keys = useBoundRequestKey()
-  async function submit() {
-    if (!body.trim()) {
+  const [canRetry, setCanRetry] = useState(false)
+  const request = useActionRequest<Body>()
+
+  async function submit(retry = false) {
+    if (busy || request.busy()) return
+    if (!retry && !body.trim()) {
       setMessage('Write the note before adding it.')
       setConflict(false)
       return
     }
-    const result = await onNote(body, keys.keyFor(`note:${body}`))
-    finishStaffAction(result, keys, setConflict, setMessage, 'The result is uncertain. Try the action again when you are ready.', 'The note was not saved.', () => {
-      setBody('')
-      setMessage(null)
-    })
+    const payload = { body: body.trim() }
+    const fingerprint = fingerprintOf({ operation: 'note', caseId, body: payload.body })
+    const started = retry ? request.retrySame() : request.begin(fingerprint, payload)
+    if (!started) return
+    setBusy(true)
+    setMessage(null)
+    setCanRetry(false)
+    try {
+      const result = await onNote(started.body.body, started.key)
+      finishStaffAction(result, request, setConflict, setMessage, setCanRetry, 'The note was not saved.', () => {
+        setBody('')
+        setMessage(null)
+      })
+    } finally {
+      setBusy(false)
+    }
   }
+
   return (
     <>
-      <ActionFeedback message={message} conflict={conflict} onRefresh={async () => { setConflict(false); setMessage(null); await onRefresh() }} />
+      <ActionFeedback
+        message={message}
+        conflict={conflict}
+        canRetry={canRetry}
+        busy={busy}
+        onRetry={() => void submit(true)}
+        onRefresh={async () => { setConflict(false); setMessage(null); setCanRetry(false); request.release(); await onRefresh() }}
+      />
       <label>Internal note
-        <textarea value={body} onChange={(event) => setBody(event.target.value)} />
+        <textarea value={body} disabled={busy} onChange={(event) => { setBody(event.target.value); setCanRetry(false) }} />
       </label>
       <div className="actions">
-        <button type="button" onClick={() => void submit()}>Add note</button>
+        <button type="button" disabled={busy} aria-busy={busy} onClick={() => void submit(false)}>
+          {busy ? <ButtonSpinner /> : null}
+          Add note
+        </button>
       </div>
     </>
   )
 }
 
-function CloseWorkForm({ title, onCloseWork, onRefresh }: {
+function CloseWorkForm({ caseId, title, revision, onCloseWork, onRefresh }: {
+  caseId: string
   title: string
-  onCloseWork: (reason: string, key: string, initiation: StaffClosureInitiation, financialFollowUpRequired: boolean) => Promise<ActionResult>
+  revision: number
+  onCloseWork: (reason: string, key: string, initiation: StaffClosureInitiation, financialFollowUpRequired: boolean, expectedRevision: number) => Promise<ActionResult>
   onRefresh: () => Promise<void>
 }) {
+  type Body = {
+    reason: string
+    initiation: StaffClosureInitiation
+    financialFollowUpRequired: boolean
+    expectedRevision: number
+  }
   const [reason, setReason] = useState('')
   const [confirmed, setConfirmed] = useState(false)
   const [category, setCategory] = useState<StaffClosureInitiation['category']>('staff_observation')
   const [reference, setReference] = useState('')
   const [followUpRequired, setFollowUpRequired] = useState(false)
+  const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [conflict, setConflict] = useState(false)
-  const keys = useBoundRequestKey()
-  async function submit() {
-    if (reason.trim().length < 3) {
-      setMessage('A staff reason is required.')
-      setConflict(false)
-      return
-    }
+  const [canRetry, setCanRetry] = useState(false)
+  const request = useActionRequest<Body>()
+
+  async function submit(retry = false) {
+    if (busy || request.busy()) return
     const initiation = initiationFrom(category, reference)
-    if (!initiation) {
-      setMessage(category === 'report' ? 'Enter the existing report id.' : 'Enter a short support reference. Do not paste an email.')
-      setConflict(false)
-      return
+    if (!retry) {
+      if (reason.trim().length < 3) {
+        setMessage('A staff reason is required.')
+        setConflict(false)
+        return
+      }
+      if (!initiation) {
+        setMessage(category === 'report' ? 'Enter the existing report id.' : 'Enter a short support reference. Do not paste an email.')
+        setConflict(false)
+        return
+      }
+      if (!confirmed) {
+        setMessage(`Confirm that “${title}” will be Closed by Mawahib. This ends the work and does not issue a refund or payout.`)
+        setConflict(false)
+        return
+      }
     }
-    if (!confirmed) {
-      setMessage(`Confirm that “${title}” will be Closed by Mawahib. This ends the work and does not issue a refund or payout.`)
-      setConflict(false)
-      return
+    if (!initiation && !retry) return
+    const body: Body = {
+      reason: reason.trim(),
+      initiation: initiation!,
+      financialFollowUpRequired: followUpRequired,
+      expectedRevision: revision,
     }
-    const result = await onCloseWork(reason, keys.keyFor(`close-work:${reason}:${category}:${followUpRequired}`), initiation, followUpRequired)
-    finishStaffAction(result, keys, setConflict, setMessage, 'The result is uncertain. Try the action again when you are ready.', 'The work was not closed.', () => {
-      setReason('')
-      setConfirmed(false)
-      setReference('')
-      setFollowUpRequired(false)
-      setMessage(null)
+    const fingerprint = fingerprintOf({
+      operation: 'close-work',
+      caseId,
+      reason: body.reason,
+      initiation: body.initiation,
+      financialFollowUpRequired: body.financialFollowUpRequired,
+      expectedRevision: body.expectedRevision,
+      confirmedTitle: title,
     })
+    const started = retry ? request.retrySame() : request.begin(fingerprint, body)
+    if (!started) return
+    setBusy(true)
+    setMessage(null)
+    setCanRetry(false)
+    try {
+      const result = await onCloseWork(
+        started.body.reason,
+        started.key,
+        started.body.initiation,
+        started.body.financialFollowUpRequired,
+        started.body.expectedRevision,
+      )
+      finishStaffAction(result, request, setConflict, setMessage, setCanRetry, 'The work was not closed.', () => {
+        setReason('')
+        setConfirmed(false)
+        setReference('')
+        setFollowUpRequired(false)
+        setMessage(null)
+      })
+    } finally {
+      setBusy(false)
+    }
   }
+
   return (
     <>
-      <ActionFeedback message={message} conflict={conflict} onRefresh={async () => { setConflict(false); setMessage(null); await onRefresh() }} />
+      <ActionFeedback
+        message={message}
+        conflict={conflict}
+        canRetry={canRetry}
+        busy={busy}
+        onRetry={() => void submit(true)}
+        onRefresh={async () => { setConflict(false); setMessage(null); setCanRetry(false); request.release(); await onRefresh() }}
+      />
       <label>Staff reason
-        <textarea value={reason} onChange={(event) => setReason(event.target.value)} />
+        <textarea value={reason} disabled={busy} onChange={(event) => { setReason(event.target.value); setCanRetry(false) }} />
       </label>
       <label>How this started
-        <select value={category} onChange={(event) => setCategory(event.target.value as StaffClosureInitiation['category'])}>
+        <select
+          value={category}
+          disabled={busy}
+          onChange={(event) => {
+            setCategory(event.target.value as StaffClosureInitiation['category'])
+            setCanRetry(false)
+          }}
+        >
           <option value="staff_observation">Staff observation</option>
           <option value="report">Existing report</option>
           <option value="support_request">Support request</option>
@@ -508,151 +699,256 @@ function CloseWorkForm({ title, onCloseWork, onRefresh }: {
       </label>
       {category === 'staff_observation' ? null : (
         <label>{category === 'report' ? 'Report id' : 'Support reference'}
-          <input value={reference} onChange={(event) => setReference(event.target.value)} />
+          <input value={reference} disabled={busy} onChange={(event) => { setReference(event.target.value); setCanRetry(false) }} />
         </label>
       )}
       <label className="confirm-line">
-        <input type="checkbox" checked={followUpRequired} onChange={(event) => setFollowUpRequired(event.target.checked)} />
+        <input type="checkbox" checked={followUpRequired} disabled={busy} onChange={(event) => { setFollowUpRequired(event.target.checked); setCanRetry(false) }} />
         Financial follow-up is required. Closing the work does not complete it, and this does not change the payment.
       </label>
       <p className="section-note">Simulated payments are not real funds. Recording follow-up later does not confirm a provider refund.</p>
       <label className="confirm-line">
-        <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
+        <input type="checkbox" checked={confirmed} disabled={busy} onChange={(event) => { setConfirmed(event.target.checked); setCanRetry(false) }} />
         Close “{title}” as Closed by Mawahib. This ends the work. It is not acceptance, a refund, or a payout.
       </label>
       <div className="actions">
-        <button type="button" onClick={() => void submit()}>Close work</button>
+        <button type="button" disabled={busy} aria-busy={busy} onClick={() => void submit(false)}>
+          {busy ? <ButtonSpinner /> : null}
+          Close work
+        </button>
       </div>
     </>
   )
 }
 
-function CloseForm({ onClose, onRefresh }: {
-  onClose: (outcome: DisputeCaseOutcome, note: string, key: string) => Promise<ActionResult>
+function CloseForm({ caseId, revision, onClose, onRefresh }: {
+  caseId: string
+  revision: number
+  onClose: (outcome: DisputeCaseOutcome, note: string, key: string, expectedRevision: number) => Promise<ActionResult>
   onRefresh: () => Promise<void>
 }) {
+  type Body = { outcome: DisputeCaseOutcome; note: string; expectedRevision: number }
   const [outcome, setOutcome] = useState<DisputeCaseOutcome>('no_staff_action')
   const [note, setNote] = useState('')
   const [confirmed, setConfirmed] = useState(false)
+  const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [conflict, setConflict] = useState(false)
-  const keys = useBoundRequestKey()
-  async function submit() {
-    if (!note.trim()) {
-      setMessage('A closing note is required.')
-      setConflict(false)
-      return
+  const [canRetry, setCanRetry] = useState(false)
+  const request = useActionRequest<Body>()
+
+  async function submit(retry = false) {
+    if (busy || request.busy()) return
+    if (!retry) {
+      if (!note.trim()) {
+        setMessage('A closing note is required.')
+        setConflict(false)
+        return
+      }
+      if (!confirmed) {
+        setMessage('Confirm that closing the case leaves the engagement and payments unchanged.')
+        setConflict(false)
+        return
+      }
     }
-    if (!confirmed) {
-      setMessage('Confirm that closing the case leaves the engagement and payments unchanged.')
-      setConflict(false)
-      return
-    }
-    const result = await onClose(outcome, note, keys.keyFor(`close:${outcome}:${note}`))
-    finishStaffAction(result, keys, setConflict, setMessage, 'The result is uncertain. Try the action again when you are ready.', 'The case was not closed.', () => {
-      setNote('')
-      setConfirmed(false)
-      setMessage(null)
+    const body = { outcome, note: note.trim(), expectedRevision: revision }
+    const fingerprint = fingerprintOf({
+      operation: 'close-case',
+      caseId,
+      outcome: body.outcome,
+      note: body.note,
+      expectedRevision: body.expectedRevision,
     })
+    const started = retry ? request.retrySame() : request.begin(fingerprint, body)
+    if (!started) return
+    setBusy(true)
+    setMessage(null)
+    setCanRetry(false)
+    try {
+      const result = await onClose(started.body.outcome, started.body.note, started.key, started.body.expectedRevision)
+      finishStaffAction(result, request, setConflict, setMessage, setCanRetry, 'The case was not closed.', () => {
+        setNote('')
+        setConfirmed(false)
+        setMessage(null)
+      })
+    } finally {
+      setBusy(false)
+    }
   }
+
   return (
     <>
-      <ActionFeedback message={message} conflict={conflict} onRefresh={async () => { setConflict(false); setMessage(null); await onRefresh() }} />
+      <ActionFeedback
+        message={message}
+        conflict={conflict}
+        canRetry={canRetry}
+        busy={busy}
+        onRetry={() => void submit(true)}
+        onRefresh={async () => { setConflict(false); setMessage(null); setCanRetry(false); request.release(); await onRefresh() }}
+      />
       <label>Outcome
-        <select value={outcome} onChange={(event) => setOutcome(event.target.value as DisputeCaseOutcome)}>
+        <select value={outcome} disabled={busy} onChange={(event) => { setOutcome(event.target.value as DisputeCaseOutcome); setCanRetry(false) }}>
           {OUTCOMES.map((item) => <option key={item} value={item}>{OUTCOME_LABEL[item]}</option>)}
         </select>
       </label>
       <label>Closing note
-        <textarea value={note} onChange={(event) => setNote(event.target.value)} />
+        <textarea value={note} disabled={busy} onChange={(event) => { setNote(event.target.value); setCanRetry(false) }} />
       </label>
       <label className="confirm-line">
-        <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
+        <input type="checkbox" checked={confirmed} disabled={busy} onChange={(event) => { setConfirmed(event.target.checked); setCanRetry(false) }} />
         I understand this does not change the engagement status or any payment.
       </label>
       <div className="actions">
-        <button type="button" onClick={() => void submit()}>Close case</button>
+        <button type="button" disabled={busy} aria-busy={busy} onClick={() => void submit(false)}>
+          {busy ? <ButtonSpinner /> : null}
+          Close case
+        </button>
       </div>
     </>
   )
 }
 
-function ReopenForm({ onReopen, onRefresh }: {
-  onReopen: (note: string, key: string) => Promise<ActionResult>
+function ReopenForm({ caseId, revision, onReopen, onRefresh }: {
+  caseId: string
+  revision: number
+  onReopen: (note: string, key: string, expectedRevision: number) => Promise<ActionResult>
   onRefresh: () => Promise<void>
 }) {
+  type Body = { note: string; expectedRevision: number }
   const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [conflict, setConflict] = useState(false)
-  const keys = useBoundRequestKey()
-  async function submit() {
-    if (!note.trim()) {
+  const [canRetry, setCanRetry] = useState(false)
+  const request = useActionRequest<Body>()
+
+  async function submit(retry = false) {
+    if (busy || request.busy()) return
+    if (!retry && !note.trim()) {
       setMessage('A reason is required to reopen the case.')
       setConflict(false)
       return
     }
-    const result = await onReopen(note, keys.keyFor(`reopen:${note}`))
-    finishStaffAction(result, keys, setConflict, setMessage, 'The result is uncertain. Try the action again when you are ready.', 'The case was not reopened.', () => {
-      setNote('')
-      setMessage(null)
-    })
+    const body = { note: note.trim(), expectedRevision: revision }
+    const fingerprint = fingerprintOf({ operation: 'reopen', caseId, note: body.note, expectedRevision: body.expectedRevision })
+    const started = retry ? request.retrySame() : request.begin(fingerprint, body)
+    if (!started) return
+    setBusy(true)
+    setMessage(null)
+    setCanRetry(false)
+    try {
+      const result = await onReopen(started.body.note, started.key, started.body.expectedRevision)
+      finishStaffAction(result, request, setConflict, setMessage, setCanRetry, 'The case was not reopened.', () => {
+        setNote('')
+        setMessage(null)
+      })
+    } finally {
+      setBusy(false)
+    }
   }
+
   return (
     <>
-      <ActionFeedback message={message} conflict={conflict} onRefresh={async () => { setConflict(false); setMessage(null); await onRefresh() }} />
+      <ActionFeedback
+        message={message}
+        conflict={conflict}
+        canRetry={canRetry}
+        busy={busy}
+        onRetry={() => void submit(true)}
+        onRefresh={async () => { setConflict(false); setMessage(null); setCanRetry(false); request.release(); await onRefresh() }}
+      />
       <p className="section-note">Reopening this case does not restart the work. Work closed by Mawahib stays closed.</p>
       <label>Reason to reopen
-        <textarea value={note} onChange={(event) => setNote(event.target.value)} />
+        <textarea value={note} disabled={busy} onChange={(event) => { setNote(event.target.value); setCanRetry(false) }} />
       </label>
       <div className="actions">
-        <button type="button" className="secondary" onClick={() => void submit()}>Reopen case</button>
+        <button type="button" className="secondary" disabled={busy} aria-busy={busy} onClick={() => void submit(false)}>
+          {busy ? <ButtonSpinner /> : null}
+          Reopen case
+        </button>
       </div>
     </>
   )
 }
 
-function ResolutionForm({ action, onResolve, onRefresh }: {
+function ResolutionForm({ caseId, action, revision, onResolve, onRefresh }: {
+  caseId: string
   action: DisputeResolutionAction
-  onResolve: (action: DisputeResolutionAction, note: string, key: string) => Promise<ActionResult>
+  revision: number
+  onResolve: (action: DisputeResolutionAction, note: string, key: string, expectedRevision: number) => Promise<ActionResult>
   onRefresh: () => Promise<void>
 }) {
+  type Body = { action: DisputeResolutionAction; note: string; expectedRevision: number }
   const copy = RESOLUTION_COPY[action]
-  const keys = useBoundRequestKey()
+  const request = useActionRequest<Body>()
   const [note, setNote] = useState('')
   const [confirmed, setConfirmed] = useState(false)
+  const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [conflict, setConflict] = useState(false)
-  async function submit() {
-    if (!note.trim()) {
-      setMessage('An explanatory note is required.')
-      setConflict(false)
-      return
+  const [canRetry, setCanRetry] = useState(false)
+
+  async function submit(retry = false) {
+    if (busy || request.busy()) return
+    if (!retry) {
+      if (!note.trim()) {
+        setMessage('An explanatory note is required.')
+        setConflict(false)
+        return
+      }
+      if (!confirmed) {
+        setMessage(copy.confirm)
+        setConflict(false)
+        return
+      }
     }
-    if (!confirmed) {
-      setMessage(copy.confirm)
-      setConflict(false)
-      return
-    }
-    const result = await onResolve(action, note, keys.keyFor(`${action}:${note}`))
-    finishStaffAction(result, keys, setConflict, setMessage, 'The result is uncertain. Try the action again when you are ready.', 'That resolution was not saved.', () => {
-      setNote('')
-      setConfirmed(false)
-      setMessage(null)
+    const body = { action, note: note.trim(), expectedRevision: revision }
+    const fingerprint = fingerprintOf({
+      operation: action,
+      caseId,
+      note: body.note,
+      expectedRevision: body.expectedRevision,
     })
+    const started = retry ? request.retrySame() : request.begin(fingerprint, body)
+    if (!started) return
+    setBusy(true)
+    setMessage(null)
+    setCanRetry(false)
+    try {
+      const result = await onResolve(started.body.action, started.body.note, started.key, started.body.expectedRevision)
+      finishStaffAction(result, request, setConflict, setMessage, setCanRetry, 'That resolution was not saved.', () => {
+        setNote('')
+        setConfirmed(false)
+        setMessage(null)
+      })
+    } finally {
+      setBusy(false)
+    }
   }
+
   return (
     <div>
       <h3>{copy.title}</h3>
-      <ActionFeedback message={message} conflict={conflict} onRefresh={async () => { setConflict(false); setMessage(null); await onRefresh() }} />
+      <ActionFeedback
+        message={message}
+        conflict={conflict}
+        canRetry={canRetry}
+        busy={busy}
+        onRetry={() => void submit(true)}
+        onRefresh={async () => { setConflict(false); setMessage(null); setCanRetry(false); request.release(); await onRefresh() }}
+      />
       <label>{copy.title} note
-        <textarea value={note} onChange={(event) => setNote(event.target.value)} />
+        <textarea value={note} disabled={busy} onChange={(event) => { setNote(event.target.value); setCanRetry(false) }} />
       </label>
       <label className="confirm-line">
-        <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
+        <input type="checkbox" checked={confirmed} disabled={busy} onChange={(event) => { setConfirmed(event.target.checked); setCanRetry(false) }} />
         {copy.confirm}
       </label>
       <div className="actions">
-        <button type="button" onClick={() => void submit()}>{copy.button}</button>
+        <button type="button" disabled={busy} aria-busy={busy} onClick={() => void submit(false)}>
+          {busy ? <ButtonSpinner /> : null}
+          {copy.button}
+        </button>
       </div>
     </div>
   )

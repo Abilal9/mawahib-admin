@@ -91,7 +91,7 @@ const followUps: StaffFollowUpPage = {
 
 function renderPayments(
   query: PaymentsQuery = EMPTY_PAYMENTS,
-  onRetry: (id: string) => Promise<{ ok: false; message: string }> = async () => ({ ok: false, message: 'The invoice could not be retried. Refresh the page before trying again.' }),
+  onRetry: (id: string) => Promise<{ ok: false; message: string }> = async () => ({ ok: false, message: "The retry wasn't confirmed. Refresh before trying again." }),
   page: StaffPaymentLedgerPage = attempts,
 ) {
   const onChange = vi.fn()
@@ -167,8 +167,8 @@ describe('PaymentsView', () => {
     fireEvent.click(retry)
     expect(onRetry).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('button', { name: 'Retry invoice' }).getAttribute('aria-busy')).toBe('true')
-    finish({ ok: false, message: 'The invoice could not be retried. Refresh the page before trying again.' })
-    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'The invoice could not be retried. Refresh the page before trying again.')
+    finish({ ok: false, message: "The retry wasn't confirmed. Refresh before trying again." })
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', "The retry wasn't confirmed. Refresh before trying again.")
     expect(screen.getAllByText('Failed').length).toBeGreaterThan(0)
   })
 

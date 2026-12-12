@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import type {
+  AdminResult,
   MarketplaceQuery,
   MarketplaceTab,
   StaffApplicationDetail,
@@ -13,8 +14,15 @@ import type {
   StaffServiceDetail,
   StaffServiceListItem,
 } from './adminTypes'
+import { fingerprintOf, useActionRequest } from './actionRequest'
+import {
+  ENGAGEMENT_UNCERTAIN_MESSAGE,
+  engagementActionFailureMessage,
+} from './engagementActionCopy'
 import { financialFollowUpText, initiationFrom, type StaffClosureInitiation } from './staffClosureCopy'
 import { ButtonSpinner, LoadingIndicator } from './LoadingIndicator'
+
+type EngagementMutationResult = AdminResult<{ outcome: 'changed' | 'replayed'; closureId?: string; cancellationId?: string }>
 
 export type MarketplacePhase = 'loading' | 'ready' | 'unavailable' | 'denied' | 'expired'
 
@@ -126,6 +134,7 @@ export function MarketplaceDetail({
   tab,
   record,
   phase,
+  notice = null,
   onOpenUser,
   onOpenJob,
   onOpenService,
@@ -143,6 +152,7 @@ export function MarketplaceDetail({
   tab: MarketplaceTab
   record: StaffJobDetail | StaffServiceDetail | StaffApplicationDetail | StaffEngagementDetail | null
   phase: MarketplacePhase
+  notice?: string | null
   onOpenUser: (id: string) => void
   onOpenJob: (id: string) => void
   onOpenService: (id: string) => void
@@ -153,9 +163,13 @@ export function MarketplaceDetail({
   onOpenDispute: (id: string) => void
   onViewInvoice: (id: string) => Promise<{ url: string; originalFileName: string } | null>
   onRetryInvoice: (id: string) => Promise<InvoiceRetryResult>
-  onCloseEngagement?: (input: EngagementCloseInput) => Promise<void>
-  onCancelUnpaid?: (input: UnpaidCancelInput) => Promise<UnpaidCancelResult>
-  onRecordFollowUp?: (input: { outcome: 'no_real_funds' | 'simulated_exercise' | 'recorded_outside_provider'; note: string; idempotencyKey: string }) => Promise<void>
+  onCloseEngagement?: (input: EngagementCloseInput) => Promise<EngagementMutationResult>
+  onCancelUnpaid?: (input: UnpaidCancelInput) => Promise<EngagementMutationResult>
+  onRecordFollowUp?: (input: {
+    outcome: 'no_real_funds' | 'simulated_exercise' | 'recorded_outside_provider'
+    note: string
+    idempotencyKey: string
+  }) => Promise<EngagementMutationResult>
 }) {
   if (phase === 'loading') return <LoadingIndicator compact label="Loading record" />
   if (phase === 'unavailable') return <p role="alert">This record is temporarily unavailable.</p>
@@ -165,7 +179,24 @@ export function MarketplaceDetail({
   if (tab === 'jobs' && 'employmentType' in record) return <JobDetail record={record} onOpenUser={onOpenUser} onOpenApplications={onOpenApplications} onOpenEngagements={onOpenEngagements} onViewInvoice={onViewInvoice} onRetryInvoice={onRetryInvoice} />
   if (tab === 'services' && 'packageCount' in record) return <ServiceDetail record={record as StaffServiceDetail} onOpenUser={onOpenUser} onOpenEngagements={onOpenEngagements} />
   if (tab === 'applications' && 'applicant' in record) return <ApplicationDetail record={record as StaffApplicationDetail} onOpenUser={onOpenUser} onOpenJob={onOpenJob} onOpenEngagement={onOpenEngagement} />
-  if (tab === 'engagements' && 'source' in record) return <EngagementDetail record={record as StaffEngagementDetail} onOpenUser={onOpenUser} onOpenJob={onOpenJob} onOpenService={onOpenService} onOpenApplication={onOpenApplication} onOpenDispute={onOpenDispute} onViewInvoice={onViewInvoice} onRetryInvoice={onRetryInvoice} onCloseEngagement={onCloseEngagement} onCancelUnpaid={onCancelUnpaid} onRecordFollowUp={onRecordFollowUp} />
+  if (tab === 'engagements' && 'source' in record) {
+    return (
+      <EngagementDetail
+        record={record as StaffEngagementDetail}
+        notice={notice}
+        onOpenUser={onOpenUser}
+        onOpenJob={onOpenJob}
+        onOpenService={onOpenService}
+        onOpenApplication={onOpenApplication}
+        onOpenDispute={onOpenDispute}
+        onViewInvoice={onViewInvoice}
+        onRetryInvoice={onRetryInvoice}
+        onCloseEngagement={onCloseEngagement}
+        onCancelUnpaid={onCancelUnpaid}
+        onRecordFollowUp={onRecordFollowUp}
+      />
+    )
+  }
   return <p role="alert">That record is not available.</p>
 }
 
@@ -454,8 +485,9 @@ function ApplicationDetail({ record, onOpenUser, onOpenJob, onOpenEngagement }: 
   )
 }
 
-function EngagementDetail({ record, onOpenUser, onOpenJob, onOpenService, onOpenApplication, onOpenDispute, onViewInvoice, onRetryInvoice, onCloseEngagement, onCancelUnpaid, onRecordFollowUp }: {
+function EngagementDetail({ record, notice = null, onOpenUser, onOpenJob, onOpenService, onOpenApplication, onOpenDispute, onViewInvoice, onRetryInvoice, onCloseEngagement, onCancelUnpaid, onRecordFollowUp }: {
   record: StaffEngagementDetail
+  notice?: string | null
   onOpenUser: (id: string) => void
   onOpenJob: (id: string) => void
   onOpenService: (id: string) => void
@@ -463,9 +495,13 @@ function EngagementDetail({ record, onOpenUser, onOpenJob, onOpenService, onOpen
   onOpenDispute: (id: string) => void
   onViewInvoice: (id: string) => Promise<{ url: string; originalFileName: string } | null>
   onRetryInvoice: (id: string) => Promise<InvoiceRetryResult>
-  onCloseEngagement?: (input: EngagementCloseInput) => Promise<void>
-  onCancelUnpaid?: (input: UnpaidCancelInput) => Promise<UnpaidCancelResult>
-  onRecordFollowUp?: (input: { outcome: 'no_real_funds' | 'simulated_exercise' | 'recorded_outside_provider'; note: string; idempotencyKey: string }) => Promise<void>
+  onCloseEngagement?: (input: EngagementCloseInput) => Promise<EngagementMutationResult>
+  onCancelUnpaid?: (input: UnpaidCancelInput) => Promise<EngagementMutationResult>
+  onRecordFollowUp?: (input: {
+    outcome: 'no_real_funds' | 'simulated_exercise' | 'recorded_outside_provider'
+    note: string
+    idempotencyKey: string
+  }) => Promise<EngagementMutationResult>
 }) {
   const statusLabel = record.closedByMawahib
     ? 'Closed by Mawahib'
@@ -474,6 +510,7 @@ function EngagementDetail({ record, onOpenUser, onOpenJob, onOpenService, onOpen
       : labelWord(record.status)
   return (
     <section className="demo-list">
+      {notice ? <p role="status">{notice}</p> : null}
       <p>{statusLabel} · {labelWord(record.source)}{record.deletedAt ? ' · Deleted' : ''}</p>
       <p>Client: <Party party={record.client} onOpen={onOpenUser} /> · Provider: <Party party={record.provider} onOpen={onOpenUser} /></p>
       <Payment item={record.payment} />
@@ -484,7 +521,7 @@ function EngagementDetail({ record, onOpenUser, onOpenJob, onOpenService, onOpen
       <h2>Payment attempts</h2>
       <PaymentAttempts payments={record.payments} onViewInvoice={onViewInvoice} onRetryInvoice={onRetryInvoice} />
       {record.cancelUnpaid?.available && onCancelUnpaid ? (
-        <UnpaidCancelForm title={record.title} onCancel={onCancelUnpaid} />
+        <UnpaidCancelForm engagementId={record.id} title={record.title} onCancel={onCancelUnpaid} />
       ) : record.cancelUnpaid?.blockedReason ? <p>{record.cancelUnpaid.blockedReason}</p> : null}
       {record.staffClosure ? <p>{financialFollowUpText(record.staffClosure.financialFollowUp.state)}</p> : null}
       {record.closeWork?.blockedReason ? <p>{record.closeWork.blockedReason}</p> : null}
@@ -492,10 +529,16 @@ function EngagementDetail({ record, onOpenUser, onOpenJob, onOpenService, onOpen
         <p><button type="button" onClick={() => onOpenDispute(record.closeWork!.openCaseId!)}>Close this work from its open dispute case</button></p>
       ) : null}
       {record.closeWork?.route === 'engagement' && onCloseEngagement ? (
-        <EngagementCloseForm title={record.title} status={record.status} onClose={onCloseEngagement} />
+        <EngagementCloseForm
+          engagementId={record.id}
+          title={record.title}
+          status={record.status}
+          closedByMawahib={record.closedByMawahib === true}
+          onClose={onCloseEngagement}
+        />
       ) : null}
       {record.staffClosure?.financialFollowUp.state === 'outstanding' && onRecordFollowUp ? (
-        <FollowUpForm onRecord={onRecordFollowUp} />
+        <FollowUpForm engagementId={record.id} onRecord={onRecordFollowUp} followUpRecorded={false} />
       ) : null}
     </section>
   )
@@ -508,38 +551,110 @@ type UnpaidCancelInput = {
   idempotencyKey: string
 }
 
-type UnpaidCancelResult = { ok: true } | { ok: false; message: string }
-
-function UnpaidCancelForm({ title, onCancel }: { title: string; onCancel: (input: UnpaidCancelInput) => Promise<UnpaidCancelResult> }) {
+function UnpaidCancelForm({
+  engagementId,
+  title,
+  onCancel,
+}: {
+  engagementId: string
+  title: string
+  onCancel: (input: UnpaidCancelInput) => Promise<EngagementMutationResult>
+}) {
   const [reason, setReason] = useState('')
   const [confirmed, setConfirmed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
-  const key = useRef(crypto.randomUUID())
-  return (
-    <form className="case-form" onSubmit={(event) => {
-      event.preventDefault()
-      if (busy) return
-      if (reason.trim().length < 3 || !confirmed) {
-        setMessage('A reason and confirmation are required. This ends unpaid work and does not issue a refund.')
+  const [canRetry, setCanRetry] = useState(false)
+  const request = useActionRequest<UnpaidCancelInput>()
+
+  async function submit(retry = false) {
+    if (busy || request.busy()) return
+    if (!retry && (reason.trim().length < 3 || !confirmed)) {
+      setMessage('A reason and confirmation are required. This ends unpaid work and does not issue a refund.')
+      return
+    }
+    const body: UnpaidCancelInput = {
+      reason: reason.trim(),
+      expectedEngagementStatus: 'pending_payment',
+      confirmedTitle: title,
+      idempotencyKey: '',
+    }
+    const fingerprint = fingerprintOf({
+      operation: 'cancel-unpaid',
+      engagementId,
+      reason: body.reason,
+      expectedEngagementStatus: body.expectedEngagementStatus,
+      confirmedTitle: body.confirmedTitle,
+    })
+    const started = retry
+      ? request.retrySame()
+      : request.begin(fingerprint, body)
+    if (!started) return
+    setBusy(true)
+    setMessage(null)
+    setCanRetry(false)
+    try {
+      const result = await onCancel({ ...started.body, idempotencyKey: started.key })
+      if (result.ok) {
+        request.settle('release')
+        setReason('')
+        setConfirmed(false)
+        setMessage(null)
         return
       }
-      setBusy(true)
-      setMessage(null)
-      void onCancel({
-        reason,
-        expectedEngagementStatus: 'pending_payment',
-        confirmedTitle: title,
-        idempotencyKey: key.current,
-      }).then((result) => {
-        if (!result.ok) setMessage(result.message)
-      }).finally(() => setBusy(false))
-    }}>
+      if (result.kind === 'uncertain') {
+        request.settle('uncertain')
+        setMessage(ENGAGEMENT_UNCERTAIN_MESSAGE)
+        setCanRetry(true)
+        return
+      }
+      request.settle('release')
+      setMessage(engagementActionFailureMessage(result))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form
+      className="case-form"
+      onSubmit={(event) => {
+        event.preventDefault()
+        void submit(false)
+      }}
+    >
       <h2>Cancel accepted unpaid work</h2>
       <p className="section-note">This ends “{title}” while it is still awaiting payment. It does not issue a refund.</p>
       {message ? <p role="alert">{message}</p> : null}
-      <label>Staff reason<textarea value={reason} onChange={(event) => setReason(event.target.value)} maxLength={500} disabled={busy} /></label>
-      <label className="confirm-line"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} disabled={busy} /> Cancel this engagement as Cancelled by Mawahib.</label>
+      {canRetry ? (
+        <button type="button" disabled={busy} aria-busy={busy} onClick={() => void submit(true)}>
+          Retry the same request
+        </button>
+      ) : null}
+      <label>
+        Staff reason
+        <textarea
+          value={reason}
+          onChange={(event) => {
+            setReason(event.target.value)
+            setCanRetry(false)
+          }}
+          maxLength={500}
+          disabled={busy}
+        />
+      </label>
+      <label className="confirm-line">
+        <input
+          type="checkbox"
+          checked={confirmed}
+          onChange={(event) => {
+            setConfirmed(event.target.checked)
+            setCanRetry(false)
+          }}
+          disabled={busy}
+        />{' '}
+        Cancel this engagement as Cancelled by Mawahib.
+      </label>
       <button type="submit" disabled={busy} aria-busy={busy}>
         {busy ? <ButtonSpinner /> : null}
         Cancel accepted unpaid work
@@ -557,69 +672,292 @@ type EngagementCloseInput = {
   financialFollowUpRequired: boolean
 }
 
-function EngagementCloseForm({ title, status, onClose }: { title: string; status: string; onClose: (input: EngagementCloseInput) => Promise<void> }) {
+function EngagementCloseForm({
+  engagementId,
+  title,
+  status,
+  closedByMawahib,
+  onClose,
+}: {
+  engagementId: string
+  title: string
+  status: string
+  closedByMawahib: boolean
+  onClose: (input: EngagementCloseInput) => Promise<EngagementMutationResult>
+}) {
   const [reason, setReason] = useState('')
   const [category, setCategory] = useState<StaffClosureInitiation['category']>('staff_observation')
   const [reference, setReference] = useState('')
   const [followUpRequired, setFollowUpRequired] = useState(false)
   const [confirmed, setConfirmed] = useState(false)
+  const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
-  const key = useRef(crypto.randomUUID())
+  const [canRetry, setCanRetry] = useState(false)
+  const request = useActionRequest<EngagementCloseInput>()
+
   if (status !== 'in_progress' && status !== 'delivered' && status !== 'disputed') return null
-  return (
-    <form onSubmit={(event) => {
-      event.preventDefault()
-      const initiation = initiationFrom(category, reference)
-      if (reason.trim().length < 3 || !initiation || !confirmed) {
-        setMessage('A reason, an initiation, and confirmation are required. This ends the work and does not issue a refund or payout.')
+  if (closedByMawahib) return null
+
+  async function submit(retry = false) {
+    if (busy || request.busy()) return
+    const initiation = initiationFrom(category, reference)
+    if (!retry && (reason.trim().length < 3 || !initiation || !confirmed)) {
+      setMessage(
+        'A reason, an initiation, and confirmation are required. This ends the work and does not issue a refund or payout.',
+      )
+      return
+    }
+    if (!initiation && !retry) return
+    const body: EngagementCloseInput = {
+      reason: reason.trim(),
+      expectedEngagementStatus: status as 'in_progress' | 'delivered' | 'disputed',
+      confirmedTitle: title,
+      idempotencyKey: '',
+      initiation: initiation!,
+      financialFollowUpRequired: followUpRequired,
+    }
+    const fingerprint = fingerprintOf({
+      operation: 'close-engagement',
+      engagementId,
+      reason: body.reason,
+      expectedEngagementStatus: body.expectedEngagementStatus,
+      confirmedTitle: body.confirmedTitle,
+      initiation: body.initiation,
+      financialFollowUpRequired: body.financialFollowUpRequired,
+    })
+    const started = retry ? request.retrySame() : request.begin(fingerprint, body)
+    if (!started) return
+    setBusy(true)
+    setMessage(null)
+    setCanRetry(false)
+    try {
+      const result = await onClose({ ...started.body, idempotencyKey: started.key })
+      if (result.ok) {
+        request.settle('release')
+        setReason('')
+        setConfirmed(false)
+        setReference('')
+        setFollowUpRequired(false)
+        setMessage(null)
         return
       }
-      setMessage(null)
-      void onClose({
-        reason,
-        expectedEngagementStatus: status,
-        confirmedTitle: title,
-        idempotencyKey: key.current,
-        initiation,
-        financialFollowUpRequired: followUpRequired,
-      })
-    }}>
+      if (result.kind === 'uncertain') {
+        request.settle('uncertain')
+        setMessage(ENGAGEMENT_UNCERTAIN_MESSAGE)
+        setCanRetry(true)
+        return
+      }
+      request.settle('release')
+      setMessage(engagementActionFailureMessage(result))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault()
+        void submit(false)
+      }}
+    >
       <h2>Close work</h2>
-      <p className="section-note">No open dispute case. This ends “{title}”, which is {status.replaceAll('_', ' ')}. It is not acceptance, a refund, or a payout.</p>
+      <p className="section-note">
+        No open dispute case. This ends “{title}”, which is {status.replaceAll('_', ' ')}. It is not
+        acceptance, a refund, or a payout.
+      </p>
       {message ? <p role="alert">{message}</p> : null}
-      <label>Staff reason<textarea value={reason} onChange={(event) => setReason(event.target.value)} /></label>
-      <label>How this started
-        <select value={category} onChange={(event) => setCategory(event.target.value as StaffClosureInitiation['category'])}>
+      {canRetry ? (
+        <button type="button" disabled={busy} aria-busy={busy} onClick={() => void submit(true)}>
+          Retry the same request
+        </button>
+      ) : null}
+      <label>
+        Staff reason
+        <textarea
+          value={reason}
+          onChange={(event) => {
+            setReason(event.target.value)
+            setCanRetry(false)
+          }}
+          disabled={busy}
+        />
+      </label>
+      <label>
+        How this started
+        <select
+          value={category}
+          onChange={(event) => {
+            setCategory(event.target.value as StaffClosureInitiation['category'])
+            setCanRetry(false)
+          }}
+          disabled={busy}
+        >
           <option value="staff_observation">Staff observation</option>
           <option value="report">Existing report</option>
           <option value="support_request">Support request</option>
         </select>
       </label>
-      {category === 'staff_observation' ? null : <label>{category === 'report' ? 'Report id' : 'Support reference'}<input value={reference} onChange={(event) => setReference(event.target.value)} /></label>}
-      <label className="confirm-line"><input type="checkbox" checked={followUpRequired} onChange={(event) => setFollowUpRequired(event.target.checked)} /> Financial follow-up is required. Closing does not complete it.</label>
-      <label className="confirm-line"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /> Close this engagement as Closed by Mawahib.</label>
-      <button type="submit">Close work</button>
+      {category === 'staff_observation' ? null : (
+        <label>
+          {category === 'report' ? 'Report id' : 'Support reference'}
+          <input
+            value={reference}
+            onChange={(event) => {
+              setReference(event.target.value)
+              setCanRetry(false)
+            }}
+            disabled={busy}
+          />
+        </label>
+      )}
+      <label className="confirm-line">
+        <input
+          type="checkbox"
+          checked={followUpRequired}
+          onChange={(event) => {
+            setFollowUpRequired(event.target.checked)
+            setCanRetry(false)
+          }}
+          disabled={busy}
+        />{' '}
+        Financial follow-up is required. Closing does not complete it.
+      </label>
+      <label className="confirm-line">
+        <input
+          type="checkbox"
+          checked={confirmed}
+          onChange={(event) => {
+            setConfirmed(event.target.checked)
+            setCanRetry(false)
+          }}
+          disabled={busy}
+        />{' '}
+        Close this engagement as Closed by Mawahib.
+      </label>
+      <button type="submit" disabled={busy} aria-busy={busy}>
+        {busy ? <ButtonSpinner /> : null}
+        Close work
+      </button>
     </form>
   )
 }
 
-function FollowUpForm({ onRecord }: { onRecord: (input: { outcome: 'no_real_funds' | 'simulated_exercise' | 'recorded_outside_provider'; note: string; idempotencyKey: string }) => Promise<void> }) {
-  const [outcome, setOutcome] = useState<'no_real_funds' | 'simulated_exercise' | 'recorded_outside_provider'>('no_real_funds')
+function FollowUpForm({
+  engagementId,
+  onRecord,
+}: {
+  engagementId: string
+  onRecord: (input: {
+    outcome: 'no_real_funds' | 'simulated_exercise' | 'recorded_outside_provider'
+    note: string
+    idempotencyKey: string
+  }) => Promise<EngagementMutationResult>
+  followUpRecorded?: boolean
+}) {
+  type FollowUpBody = {
+    outcome: 'no_real_funds' | 'simulated_exercise' | 'recorded_outside_provider'
+    note: string
+    idempotencyKey: string
+  }
+  const [outcome, setOutcome] = useState<FollowUpBody['outcome']>('no_real_funds')
   const [note, setNote] = useState('')
-  const key = useRef(crypto.randomUUID())
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<string | null>(null)
+  const [canRetry, setCanRetry] = useState(false)
+  const request = useActionRequest<FollowUpBody>()
+
+  async function submit(retry = false) {
+    if (busy || request.busy()) return
+    if (!retry && note.trim().length < 3) {
+      setMessage('Enter a note of at least three characters.')
+      return
+    }
+    const body: FollowUpBody = {
+      outcome,
+      note: note.trim(),
+      idempotencyKey: '',
+    }
+    const fingerprint = fingerprintOf({
+      operation: 'financial-follow-up',
+      engagementId,
+      outcome: body.outcome,
+      note: body.note,
+    })
+    const started = retry ? request.retrySame() : request.begin(fingerprint, body)
+    if (!started) return
+    setBusy(true)
+    setMessage(null)
+    setCanRetry(false)
+    try {
+      const result = await onRecord({ ...started.body, idempotencyKey: started.key })
+      if (result.ok) {
+        request.settle('release')
+        setNote('')
+        setMessage(null)
+        return
+      }
+      if (result.kind === 'uncertain') {
+        request.settle('uncertain')
+        setMessage(ENGAGEMENT_UNCERTAIN_MESSAGE)
+        setCanRetry(true)
+        return
+      }
+      request.settle('release')
+      setMessage(engagementActionFailureMessage(result))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
-    <form onSubmit={(event) => { event.preventDefault(); if (note.trim().length >= 3) void onRecord({ outcome, note, idempotencyKey: key.current }) }}>
+    <form
+      onSubmit={(event) => {
+        event.preventDefault()
+        void submit(false)
+      }}
+    >
       <h2>Financial follow-up</h2>
-      <p className="section-note">This records a staff note. It does not change the payment or confirm a provider refund. Simulated payments are not real funds.</p>
-      <label>Outcome
-        <select value={outcome} onChange={(event) => setOutcome(event.target.value as 'no_real_funds' | 'simulated_exercise' | 'recorded_outside_provider')}>
+      <p className="section-note">
+        This records a staff note. It does not change the payment or confirm a provider refund.
+        Simulated payments are not real funds.
+      </p>
+      {message ? <p role="alert">{message}</p> : null}
+      {canRetry ? (
+        <button type="button" disabled={busy} aria-busy={busy} onClick={() => void submit(true)}>
+          Retry the same request
+        </button>
+      ) : null}
+      <label>
+        Outcome
+        <select
+          value={outcome}
+          onChange={(event) => {
+            setOutcome(event.target.value as FollowUpBody['outcome'])
+            setCanRetry(false)
+          }}
+          disabled={busy}
+        >
           <option value="no_real_funds">No real funds</option>
           <option value="simulated_exercise">Simulated exercise</option>
           <option value="recorded_outside_provider">Recorded outside the payment provider</option>
         </select>
       </label>
-      <label>Note<textarea value={note} onChange={(event) => setNote(event.target.value)} /></label>
-      <button type="submit">Record follow-up</button>
+      <label>
+        Note
+        <textarea
+          value={note}
+          onChange={(event) => {
+            setNote(event.target.value)
+            setCanRetry(false)
+          }}
+          disabled={busy}
+        />
+      </label>
+      <button type="submit" disabled={busy} aria-busy={busy}>
+        {busy ? <ButtonSpinner /> : null}
+        Record follow-up
+      </button>
     </form>
   )
 }

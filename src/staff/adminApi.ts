@@ -29,16 +29,21 @@ export function createAdminRecords(apiBaseUrl: string, readAccessToken: () => Pr
   }
 
   async function post<T>(path: string, body: unknown): Promise<AdminResult<T>> {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 30_000)
     try {
       const response = await send(path, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        signal: controller.signal,
       })
-      return classify<T>(response)
+      return classifyMutation<T>(response)
     } catch (error) {
       if (error instanceof MissingToken) return { ok: false, kind: 'expired' }
       return { ok: false, kind: 'uncertain' }
+    } finally {
+      clearTimeout(timer)
     }
   }
 
@@ -321,7 +326,7 @@ export function createAdminRecords(apiBaseUrl: string, readAccessToken: () => Pr
         return { ok: false as const, message }
       } catch (error) {
         if (error instanceof MissingToken) return { ok: false as const, message: 'Sign in again to retry this invoice.' }
-        return { ok: false as const, message: 'The invoice could not be retried. Refresh the page before trying again.' }
+        return { ok: false as const, message: "The retry wasn't confirmed. Refresh before trying again." }
       }
     },
   }
@@ -367,5 +372,63 @@ async function classify<T>(response: Response): Promise<AdminResult<T>> {
     return { ok: true, data: (await response.json()) as T }
   } catch {
     return { ok: false, kind: 'unavailable' }
+  }
+}
+
+type ErrorBody = { code?: string; message?: string; caseId?: string }
+
+async function readErrorBody(response: Response): Promise<ErrorBody> {
+  try {
+    return (await response.json()) as ErrorBody
+  } catch {
+    return {}
+  }
+}
+
+/** POST classification: 5xx/timeout/unreadable 2xx are uncertain, not confirmed failure. */
+export async function classifyMutation<T>(response: Response): Promise<AdminResult<T>> {
+  if (response.status === 401) return { ok: false, kind: 'expired' }
+  if (response.status === 408) return { ok: false, kind: 'uncertain' }
+  if (response.status === 403) {
+    const body = await readErrorBody(response)
+    if (body.code === 'ACCOUNT_STATUS_INELIGIBLE') {
+      return { ok: false, kind: 'ineligible', code: body.code, message: body.message }
+    }
+    if (body.code === 'SELF_ACTION_FORBIDDEN') {
+      return { ok: false, kind: 'participant', code: body.code, message: body.message }
+    }
+    return { ok: false, kind: 'denied', code: body.code, message: body.message }
+  }
+  if (response.status === 400) {
+    const body = await readErrorBody(response)
+    return { ok: false, kind: 'invalid', code: body.code, message: body.message }
+  }
+  if (response.status === 404) {
+    const body = await readErrorBody(response)
+    return { ok: false, kind: 'not-found', code: body.code, message: body.message }
+  }
+  if (response.status === 409) {
+    const body = await readErrorBody(response)
+    return {
+      ok: false,
+      kind: 'conflict',
+      code: body.code,
+      message: body.message,
+      caseId: body.caseId,
+    }
+  }
+  if (response.status === 429) {
+    const body = await readErrorBody(response)
+    return { ok: false, kind: 'unavailable', code: body.code, message: body.message }
+  }
+  if (response.status >= 500) return { ok: false, kind: 'uncertain' }
+  if (!response.ok) {
+    const body = await readErrorBody(response)
+    return { ok: false, kind: 'unavailable', code: body.code, message: body.message }
+  }
+  try {
+    return { ok: true, data: (await response.json()) as T }
+  } catch {
+    return { ok: false, kind: 'uncertain' }
   }
 }

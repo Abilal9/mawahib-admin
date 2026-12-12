@@ -267,7 +267,22 @@ export type DeletionConfirmResult =
 
 export type AdminResult<T> =
   | { ok: true; data: T }
-  | { ok: false; kind: 'denied' | 'expired' | 'unavailable' | 'not-found' | 'conflict' | 'invalid' | 'ineligible' | 'uncertain' }
+  | {
+      ok: false
+      kind:
+        | 'denied'
+        | 'expired'
+        | 'unavailable'
+        | 'not-found'
+        | 'conflict'
+        | 'invalid'
+        | 'ineligible'
+        | 'uncertain'
+        | 'participant'
+      code?: string
+      message?: string
+      caseId?: string
+    }
 
 export type AdminRecords = {
   searchUsers(query: string, cursor: string | null): Promise<AdminResult<StaffUserPage>>
@@ -381,7 +396,7 @@ export type InvoiceRetryResult =
 export type AdminRoute =
   | { name: 'home' }
   | { name: 'users'; query: string; cursor: string | null }
-  | { name: 'user'; id: string; returnTo?: PaymentsQuery | StaffQuery }
+  | { name: 'user'; id: string; returnTo?: Exclude<AdminRoute, { name: 'user' }> }
   | ({ name: 'disputes' } & DisputeCaseQuery)
   | { name: 'dispute'; id: string; returnTo: DisputeCaseQuery }
   | { name: 'operations' }

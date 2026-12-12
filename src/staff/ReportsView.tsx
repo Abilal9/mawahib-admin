@@ -266,7 +266,7 @@ export function ReportDetail({
     if (!result.ok) {
       setNotice(result.kind === 'conflict'
         ? 'This report changed. Refresh it before trying again.'
-        : 'That change was not confirmed. The report status is unchanged.')
+        : 'That change was not confirmed. Refresh the report before trying again.')
       return
     }
     setNote('')

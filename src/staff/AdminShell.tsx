@@ -11,6 +11,26 @@ import { MarketplaceDetail, MarketplaceList, type MarketplacePhase } from './Mar
 import { PaymentsView } from './PaymentsView'
 import { GrowthView } from './GrowthView'
 import { StaffView } from './StaffView'
+import {
+  clearNavigationHistory,
+  hasEarlierPortalEntry,
+  pushPortalRoute,
+  rememberScroll,
+  replacePortalRoute,
+  routeForPopState,
+} from './navigationHistory'
+
+const LIST_FILTER_ROUTES = new Set([
+  'users',
+  'disputes',
+  'reports',
+  'marketplace',
+  'payments',
+  'staff',
+  'growth',
+])
+
+const DEFAULT_HOME_ROUTE: AdminRoute = { name: 'home' }
 
 type PlaceholderSection = 'marketplace'
 
@@ -25,7 +45,7 @@ type View =
   | { name: 'reports'; statuses: ReportListQuery['statuses']; targetTypes: ReportListQuery['targetTypes']; exactTarget: ReportListQuery['exactTarget']; items: StaffReportSummary[]; nextCursor: string | null; matchCount: number | null; phase: 'loading' | 'ready' | 'unavailable' | 'denied' | 'expired' }
   | { name: 'report'; report: StaffReportDetail; returnTo: ReportListQuery | StaffQuery }
   | { name: 'marketplace'; query: MarketplaceQuery; items: Array<StaffJobListItem | StaffServiceListItem | StaffApplicationListItem | StaffEngagementListItem>; nextCursor: string | null; total: number | null; matchCount: number | null; phase: MarketplacePhase }
-  | { name: 'marketplace-detail'; tab: MarketplaceTab; id: string; returnTo: MarketplaceQuery | PaymentsQuery | StaffQuery; record: StaffJobDetail | StaffServiceDetail | StaffApplicationDetail | StaffEngagementDetail | null; phase: MarketplacePhase }
+  | { name: 'marketplace-detail'; tab: MarketplaceTab; id: string; returnTo: MarketplaceQuery | PaymentsQuery | StaffQuery; record: StaffJobDetail | StaffServiceDetail | StaffApplicationDetail | StaffEngagementDetail | null; phase: MarketplacePhase; notice: string | null }
   | { name: 'payments'; query: PaymentsQuery; attempts: StaffPaymentLedgerPage | null; followUps: StaffFollowUpPage | null; phase: 'loading' | 'ready' | 'unavailable' | 'denied' | 'expired' }
   | { name: 'growth'; period: 7 | 30; snapshot: GrowthSnapshot | null; phase: 'loading' | 'ready' | 'unavailable' | 'denied' | 'expired' }
   | { name: 'staff'; query: StaffQuery; directory: StaffDirectoryPage | null; audit: StaffAuditPage | null; phase: 'loading' | 'ready' | 'unavailable' | 'denied' | 'expired' }
@@ -38,7 +58,7 @@ type View =
 
 export function AdminShell({
   records,
-  initialRoute = { name: 'home' },
+  initialRoute = DEFAULT_HOME_ROUTE,
   onSignOut,
   onAccessDenied,
   initialNotice = null,
@@ -52,6 +72,7 @@ export function AdminShell({
   startConfirming?: boolean
 }) {
   const [route, setRoute] = useState<AdminRoute>(initialRoute)
+  const seededRoute = useRef(initialRoute)
   const [view, setView] = useState<View>({ name: 'loading' })
   const [assignees, setAssignees] = useState<Array<{ staffMemberId: string; label: string; isSelf: boolean; conflicted: boolean }>>([])
   const [query, setQuery] = useState(initialRoute.name === 'users' ? initialRoute.query : '')
@@ -84,14 +105,19 @@ export function AdminShell({
         phase: 'loading',
       })
     } else if (route.name === 'marketplace-detail') {
-      setView({
-        name: 'marketplace-detail',
-        tab: route.tab,
-        id: route.id,
-        returnTo: route.returnTo,
-        record: null,
-        phase: 'loading',
-      })
+      setView((current) => (
+        current.name === 'marketplace-detail' && current.id === route.id && current.tab === route.tab
+          ? { ...current, phase: current.record ? current.phase : 'loading', notice: current.notice }
+          : {
+              name: 'marketplace-detail',
+              tab: route.tab,
+              id: route.id,
+              returnTo: route.returnTo,
+              record: null,
+              phase: 'loading',
+              notice: null,
+            }
+      ))
     } else if (route.name === 'growth') {
       setView({ name: 'growth', period: route.period, snapshot: null, phase: 'loading' })
     } else if (route.name === 'staff') {
@@ -143,7 +169,26 @@ export function AdminShell({
       }
       if (next.name === 'reports' && (next.phase === 'denied' || next.phase === 'expired') && onAccessDenied) onAccessDenied()
       if ((next.name === 'marketplace' || next.name === 'marketplace-detail' || next.name === 'disputes' || next.name === 'dispute' || next.name === 'payments' || next.name === 'growth' || next.name === 'staff') && (next.phase === 'denied' || next.phase === 'expired') && onAccessDenied) onAccessDenied()
-      setView(next)
+      setView((current) => {
+        if (
+          next.name === 'marketplace-detail' &&
+          current.name === 'marketplace-detail' &&
+          current.id === next.id &&
+          current.tab === next.tab &&
+          current.notice
+        ) {
+          return { ...next, notice: current.notice }
+        }
+        if (
+          next.name === 'dispute' &&
+          current.name === 'dispute' &&
+          current.id === next.id &&
+          current.notice
+        ) {
+          return { ...next, notice: current.notice }
+        }
+        return next
+      })
     })
     return () => {
       requestId.current += 1
@@ -179,8 +224,59 @@ export function AdminShell({
     return () => clearInterval(timer)
   }, [onAccessDenied, records, route])
 
-  function open(next: AdminRoute) {
+  useEffect(() => {
+    replacePortalRoute(seededRoute.current)
+    const onPop = (event: PopStateEvent) => {
+      const result = routeForPopState(event.state)
+      if (result === null) return
+      if (result === 'home') {
+        replacePortalRoute(DEFAULT_HOME_ROUTE)
+        setRoute(DEFAULT_HOME_ROUTE)
+        setQuery('')
+        return
+      }
+      setRoute(result.route)
+      if (result.route.name === 'users') setQuery(result.route.query)
+      requestAnimationFrame(() => window.scrollTo(0, result.scrollY))
+    }
+    window.addEventListener('popstate', onPop)
+    return () => {
+      window.removeEventListener('popstate', onPop)
+      clearNavigationHistory()
+    }
+  }, [])
+
+  function open(next: AdminRoute, mode: 'push' | 'replace' | 'silent' = 'push') {
+    if (mode !== 'silent') rememberScroll()
+    if (mode === 'silent') {
+      setRoute(next)
+      if (next.name === 'users') setQuery(next.query)
+      return
+    }
+    if (mode === 'replace' || (LIST_FILTER_ROUTES.has(route.name) && route.name === next.name)) {
+      replacePortalRoute(next)
+    } else {
+      pushPortalRoute(next)
+    }
     setRoute(next)
+    if (next.name === 'users') setQuery(next.query)
+  }
+
+  function goBack() {
+    if (hasEarlierPortalEntry()) {
+      history.back()
+      return
+    }
+    const parent = backRoute(route)
+    rememberScroll()
+    replacePortalRoute(parent)
+    setRoute(parent)
+    if (parent.name === 'users') setQuery(parent.query)
+  }
+
+  function signOut() {
+    clearNavigationHistory()
+    onSignOut()
   }
 
   if (view.name === 'dispute' && view.record) revisionRef.current = view.record.case.revision
@@ -200,6 +296,28 @@ export function AdminShell({
     ))
   }
 
+  async function refreshEngagement(id: string) {
+    const result = await records.engagement(id)
+    if (!result.ok) {
+      if ((result.kind === 'denied' || result.kind === 'expired') && onAccessDenied) onAccessDenied()
+      return null
+    }
+    setView((current) => (
+      current.name === 'marketplace-detail' && current.id === id && current.tab === 'engagements'
+        ? { ...current, record: result.data, phase: 'ready' }
+        : current
+    ))
+    return result.data
+  }
+
+  function setEngagementNotice(engagementId: string, notice: string) {
+    setView((current) => (
+      current.name === 'marketplace-detail' && current.id === engagementId
+        ? { ...current, notice }
+        : current
+    ))
+  }
+
   function mutationResult(result: AdminResult<DisputeMutation>): 'ok' | 'uncertain' | 'conflict' | 'rejected' {
     if (result.ok) return 'ok'
     if (result.kind === 'uncertain') return 'uncertain'
@@ -207,11 +325,18 @@ export function AdminShell({
     return 'rejected'
   }
 
-  async function actDispute(record: DisputeCaseDetail | null, action: 'start_review' | 'close' | 'reopen', note: string, key: string, outcome?: DisputeCaseDetail['case']['closedOutcome']) {
+  async function actDispute(
+    record: DisputeCaseDetail | null,
+    action: 'start_review' | 'close' | 'reopen',
+    note: string,
+    key: string,
+    expectedRevision: number,
+    outcome?: DisputeCaseDetail['case']['closedOutcome'],
+  ) {
     if (!record) return 'rejected' as const
     const result = await records.setDisputeCaseStatus(record.case.id, {
       action,
-      expectedRevision: revisionRef.current ?? record.case.revision,
+      expectedRevision,
       note,
       ...(action === 'close' && outcome ? { outcome } : {}),
       idempotencyKey: key,
@@ -243,13 +368,14 @@ export function AdminShell({
     key: string,
     initiation: { category: 'report'; reportId: string } | { category: 'support_request'; reference: string } | { category: 'staff_observation' },
     financialFollowUpRequired: boolean,
+    expectedRevision: number,
   ) {
     if (!record) return 'rejected' as const
     const status = record.engagement.status
     if (status !== 'in_progress' && status !== 'delivered' && status !== 'disputed') return 'rejected' as const
     const result = await records.closeWork(record.case.id, {
       reason,
-      expectedRevision: revisionRef.current ?? record.case.revision,
+      expectedRevision,
       expectedEngagementStatus: status,
       confirmedTitle: record.engagement.title,
       idempotencyKey: key,
@@ -266,11 +392,17 @@ export function AdminShell({
     return 'ok' as const
   }
 
-  async function actAssignment(record: DisputeCaseDetail | null, assigneeStaffMemberId: string | null, note: string, key: string) {
+  async function actAssignment(
+    record: DisputeCaseDetail | null,
+    assigneeStaffMemberId: string | null,
+    note: string,
+    key: string,
+    expectedRevision: number,
+  ) {
     if (!record) return 'rejected' as const
     const result = await records.setDisputeCaseAssignment(record.case.id, {
       assigneeStaffMemberId,
-      expectedRevision: revisionRef.current ?? record.case.revision,
+      expectedRevision,
       note,
       idempotencyKey: key,
     })
@@ -281,11 +413,17 @@ export function AdminShell({
     return 'ok' as const
   }
 
-  async function actResolution(record: DisputeCaseDetail | null, action: DisputeResolutionAction, note: string, key: string) {
+  async function actResolution(
+    record: DisputeCaseDetail | null,
+    action: DisputeResolutionAction,
+    note: string,
+    key: string,
+    expectedRevision: number,
+  ) {
     if (!record) return 'rejected' as const
     const result = await records.resolveDisputeCase(record.case.id, {
       action,
-      expectedRevision: revisionRef.current ?? record.case.revision,
+      expectedRevision,
       expectedEngagementStatus: 'disputed',
       note,
       idempotencyKey: key,
@@ -326,11 +464,11 @@ export function AdminShell({
       current={sectionFor(route)}
       title={titleFor(route, view)}
       onNavigate={navigate}
-      onSignOut={onSignOut}
+      onSignOut={signOut}
       signOutLabel="Sign out"
       confirmSignOut
       showBack={route.name !== 'home'}
-      onBack={() => open(backRoute(route))}
+      onBack={goBack}
     >
       <SearchForm
         searchId={searchId}
@@ -365,7 +503,21 @@ export function AdminShell({
                 <p>{user.email}</p>
                 <p>{user.accountType} · {user.accountStatus}{user.deletedAt ? ' · Deleted' : ''}</p>
               </div>
-              <button type="button" className="text-action" onClick={() => open({ name: 'user', id: user.id })}>View account</button>
+              <button
+                type="button"
+                className="text-action"
+                onClick={() => open({
+                  name: 'user',
+                  id: user.id,
+                  returnTo: {
+                    name: 'users',
+                    query: view.query,
+                    cursor: route.name === 'users' ? route.cursor : null,
+                  },
+                })}
+              >
+                View account
+              </button>
             </article>
           ))}
           {view.nextCursor ? <button type="button" onClick={() => open({ name: 'users', query: view.query, cursor: view.nextCursor })}>Next</button> : null}
@@ -391,7 +543,11 @@ export function AdminShell({
           phase={view.phase}
           onChange={(next) => open({ name: 'disputes', ...next })}
           onOpen={(id) => open({ name: 'dispute', id, returnTo: { ...view.query, cursor: route.name === 'disputes' ? route.cursor : null } })}
-          onOpenUser={(id) => open({ name: 'user', id })}
+          onOpenUser={(id) => open({
+            name: 'user',
+            id,
+            returnTo: { name: 'disputes', ...view.query, cursor: route.name === 'disputes' ? route.cursor : null },
+          })}
         />
       ) : null}
       {view.name === 'dispute' ? (
@@ -399,19 +555,25 @@ export function AdminShell({
           record={view.record}
           phase={view.phase}
           notice={view.notice}
-          onOpenUser={(id) => open({ name: 'user', id })}
+          onOpenUser={(id) => open({
+            name: 'user',
+            id,
+            returnTo: route.name === 'dispute'
+              ? { name: 'dispute', id: route.id, returnTo: route.returnTo }
+              : { name: 'disputes', ...EMPTY_DISPUTES },
+          })}
           onViewInvoice={async (id) => {
             const result = await records.invoiceDocument(id)
             return result.ok ? { url: result.data.url, originalFileName: result.data.originalFileName } : null
           }}
-          onStartReview={(note, key) => actDispute(view.record, 'start_review', note, key)}
-          onClose={(outcome, note, key) => actDispute(view.record, 'close', note, key, outcome)}
-          onCloseWork={(reason, key, initiation, financialFollowUpRequired) => actCloseWork(view.record, reason, key, initiation, financialFollowUpRequired)}
-          onReopen={(note, key) => actDispute(view.record, 'reopen', note, key)}
-          onAssign={(staffMemberId, note, key) => actAssignment(view.record, staffMemberId, note, key)}
-          onUnassign={(note, key) => actAssignment(view.record, null, note, key)}
+          onStartReview={(note, key, expectedRevision) => actDispute(view.record, 'start_review', note, key, expectedRevision)}
+          onClose={(outcome, note, key, expectedRevision) => actDispute(view.record, 'close', note, key, expectedRevision, outcome)}
+          onCloseWork={(reason, key, initiation, financialFollowUpRequired, expectedRevision) => actCloseWork(view.record, reason, key, initiation, financialFollowUpRequired, expectedRevision)}
+          onReopen={(note, key, expectedRevision) => actDispute(view.record, 'reopen', note, key, expectedRevision)}
+          onAssign={(staffMemberId, note, key, expectedRevision) => actAssignment(view.record, staffMemberId, note, key, expectedRevision)}
+          onUnassign={(note, key, expectedRevision) => actAssignment(view.record, null, note, key, expectedRevision)}
           onNote={(body, key) => actNote(view.record, body, key)}
-          onResolve={(action, note, key) => actResolution(view.record, action, note, key)}
+          onResolve={(action, note, key, expectedRevision) => actResolution(view.record, action, note, key, expectedRevision)}
           onRefresh={() => refreshDispute()}
           assignees={assignees}
         />
@@ -444,7 +606,11 @@ export function AdminShell({
           phase={view.phase}
           onChange={(next) => open({ name: 'marketplace', ...next })}
           onOpen={(id) => open({ name: 'marketplace-detail', tab: view.query.tab, id, returnTo: { ...view.query, cursor: route.name === 'marketplace' ? route.cursor : null } })}
-          onOpenUser={(id) => open({ name: 'user', id })}
+          onOpenUser={(id) => open({
+            name: 'user',
+            id,
+            returnTo: { name: 'marketplace', ...view.query, cursor: route.name === 'marketplace' ? route.cursor : null },
+          })}
         />
       ) : null}
       {view.name === 'marketplace-detail' ? (
@@ -452,6 +618,7 @@ export function AdminShell({
           tab={view.tab}
           record={view.record}
           phase={view.phase}
+          notice={view.notice}
           onOpenUser={(id) => open(detailReturn(view.returnTo, id))}
           onOpenJob={(id) => open({ name: 'marketplace-detail', tab: 'jobs', id, returnTo: view.returnTo })}
           onOpenService={(id) => open({ name: 'marketplace-detail', tab: 'services', id, returnTo: view.returnTo })}
@@ -466,27 +633,75 @@ export function AdminShell({
           }}
           onRetryInvoice={(id) => records.retryInvoice(id)}
           onCloseEngagement={async (input) => {
-            if (view.tab !== 'engagements') return
-            const result = await records.closeEngagementWork(view.id, input)
-            if (result.ok) setReload((value) => value + 1)
+            if (view.tab !== 'engagements') {
+              return { ok: false as const, kind: 'unavailable' as const }
+            }
+            const engagementId = view.id
+            const successNotice = input.financialFollowUpRequired
+              ? 'Mawahib closed this work. Payments and invoices were not changed. Financial follow-up is still outstanding.'
+              : 'Mawahib closed this work. Payments and invoices were not changed.'
+            const result = await records.closeEngagementWork(engagementId, input)
+            if (result.ok) {
+              setEngagementNotice(engagementId, successNotice)
+              await refreshEngagement(engagementId)
+              return result
+            }
+            if (result.kind === 'uncertain') {
+              const fresh = await refreshEngagement(engagementId)
+              if (fresh?.closedByMawahib) {
+                setEngagementNotice(engagementId, successNotice)
+                return { ok: true as const, data: { outcome: 'changed' as const } }
+              }
+              return result
+            }
+            if (result.kind === 'conflict') await refreshEngagement(engagementId)
+            return result
           }}
           onCancelUnpaid={async (input) => {
-            if (view.tab !== 'engagements') return { ok: false, message: 'Open the engagement before cancelling it.' }
-            const result = await records.cancelUnpaidWork(view.id, input)
-            if (result.ok) {
-              setReload((value) => value + 1)
-              return { ok: true }
+            if (view.tab !== 'engagements') {
+              return { ok: false as const, kind: 'unavailable' as const }
             }
-            if (result.kind === 'denied') return { ok: false, message: 'Staff access is not active for this account.' }
-            if (result.kind === 'conflict') return { ok: false, message: 'This work changed. Refresh the engagement before trying again.' }
-            if (result.kind === 'uncertain') return { ok: false, message: 'The result is unknown. Submit again to retry the same request.' }
-            if (result.kind === 'invalid') return { ok: false, message: 'A reason and the engagement name are required.' }
-            return { ok: false, message: 'The staff service is temporarily unavailable. Try again.' }
+            const engagementId = view.id
+            const successNotice = 'Mawahib cancelled this unpaid work. No refund was issued.'
+            const result = await records.cancelUnpaidWork(engagementId, input)
+            if (result.ok) {
+              setEngagementNotice(engagementId, successNotice)
+              await refreshEngagement(engagementId)
+              return result
+            }
+            if (result.kind === 'uncertain') {
+              const fresh = await refreshEngagement(engagementId)
+              if (fresh?.cancelledByMawahib) {
+                setEngagementNotice(engagementId, successNotice)
+                return { ok: true as const, data: { outcome: 'changed' as const } }
+              }
+              return result
+            }
+            if (result.kind === 'conflict') await refreshEngagement(engagementId)
+            return result
           }}
           onRecordFollowUp={async (input) => {
-            if (view.tab !== 'engagements') return
-            const result = await records.recordFinancialFollowUp(view.id, input)
-            if (result.ok) setReload((value) => value + 1)
+            if (view.tab !== 'engagements') {
+              return { ok: false as const, kind: 'unavailable' as const }
+            }
+            const engagementId = view.id
+            const successNotice = 'Financial follow-up recorded. Payments were not changed.'
+            const result = await records.recordFinancialFollowUp(engagementId, input)
+            if (result.ok) {
+              setEngagementNotice(engagementId, successNotice)
+              await refreshEngagement(engagementId)
+              return result
+            }
+            if (result.kind === 'uncertain') {
+              const fresh = await refreshEngagement(engagementId)
+              if (fresh?.staffClosure?.financialFollowUp.state === 'recorded') {
+                setEngagementNotice(engagementId, successNotice)
+                return { ok: true as const, data: { outcome: 'changed' as const } }
+              }
+              return result
+            }
+            if (result.kind === 'conflict') await refreshEngagement(engagementId)
+            return result
           }}
         />
       ) : null}
@@ -497,7 +712,7 @@ export function AdminShell({
           audit={view.audit}
           phase={view.phase}
           onChange={(next) => open({ name: 'staff', ...next })}
-          onOpenAccount={(id) => open({ name: 'user', id, returnTo: view.query })}
+          onOpenAccount={(id) => open({ name: 'user', id, returnTo: { name: 'staff', ...view.query } })}
           onOpenReport={(id) => open({ name: 'report', id, returnTo: view.query })}
           onOpenJob={(id) => open({ name: 'marketplace-detail', tab: 'jobs', id, returnTo: view.query })}
           onOpenService={(id) => open({ name: 'marketplace-detail', tab: 'services', id, returnTo: view.query })}
@@ -519,7 +734,7 @@ export function AdminShell({
           followUps={view.followUps}
           phase={view.phase}
           onChange={(next) => open({ name: 'payments', ...next })}
-          onOpenUser={(id) => open({ name: 'user', id, returnTo: view.query })}
+          onOpenUser={(id) => open({ name: 'user', id, returnTo: { name: 'payments', ...view.query } })}
           onOpenEngagement={(id) => open({ name: 'marketplace-detail', tab: 'engagements', id, returnTo: view.query })}
           onViewInvoice={async (id) => {
             const result = await records.invoiceDocument(id)
@@ -533,7 +748,13 @@ export function AdminShell({
           report={view.report}
           records={records}
           onChanged={() => setReload((value) => value + 1)}
-          onOpenAccount={(id) => open({ name: 'user', id })}
+          onOpenAccount={(id) => open({
+            name: 'user',
+            id,
+            returnTo: route.name === 'report'
+              ? { name: 'report', id: route.id, returnTo: route.returnTo }
+              : { name: 'reports', statuses: [], targetTypes: [], exactTarget: null, cursor: null },
+          })}
           onRelated={() => open({
             name: 'reports',
             statuses: 'statuses' in view.returnTo ? view.returnTo.statuses : [],
@@ -562,9 +783,7 @@ function navigateSection(section: PortalSection): AdminRoute {
 
 function sectionFor(route: AdminRoute): PortalSection {
   if (route.name === 'home') return 'overview'
-  if (route.name === 'user' && route.returnTo && isStaffQuery(route.returnTo)) return 'staff'
-  if (route.name === 'user' && route.returnTo) return 'payments'
-  if (route.name === 'user') return 'users'
+  if (route.name === 'user') return route.returnTo ? sectionFor(route.returnTo) : 'users'
   if (route.name === 'dispute') return 'disputes'
   if (route.name === 'report' && isStaffQuery(route.returnTo)) return 'staff'
   if (route.name === 'report') return 'reports'
@@ -1031,8 +1250,7 @@ function accountStatusMessage(result: { outcome: 'changed' | 'unchanged' | 'obse
 
 function backRoute(route: AdminRoute): AdminRoute {
   if (route.name === 'user') {
-    if (route.returnTo && isStaffQuery(route.returnTo)) return { name: 'staff', ...route.returnTo }
-    return route.returnTo ? { name: 'payments', ...route.returnTo } : { name: 'users', query: '', cursor: null }
+    return route.returnTo ?? { name: 'users', query: '', cursor: null }
   }
   if (route.name === 'dispute') return { name: 'disputes', ...route.returnTo }
   if (route.name === 'report') {
@@ -1217,9 +1435,9 @@ function staffQuery(route: StaffQuery): StaffQuery {
 }
 
 function detailReturn(returnTo: MarketplaceQuery | PaymentsQuery | StaffQuery, id: string): AdminRoute {
-  if (isStaffQuery(returnTo)) return { name: 'user', id, returnTo }
-  if (isPaymentsQuery(returnTo)) return { name: 'user', id, returnTo }
-  return { name: 'user', id }
+  if (isStaffQuery(returnTo)) return { name: 'user', id, returnTo: { name: 'staff', ...returnTo } }
+  if (isPaymentsQuery(returnTo)) return { name: 'user', id, returnTo: { name: 'payments', ...returnTo } }
+  return { name: 'user', id, returnTo: { name: 'marketplace', ...returnTo } }
 }
 
 async function loadStaff(records: AdminRecords, route: StaffQuery & { name: 'staff' }): Promise<View> {
@@ -1272,9 +1490,9 @@ async function loadMarketplaceDetail(records: AdminRecords, route: { tab: Market
         : await records.engagement(route.id)
   if (!result.ok) {
     const phase = result.kind === 'denied' ? 'denied' : result.kind === 'expired' ? 'expired' : result.kind === 'not-found' ? 'ready' : 'unavailable'
-    return { name: 'marketplace-detail', tab: route.tab, id: route.id, returnTo: route.returnTo, record: null, phase: phase === 'ready' ? 'ready' : phase }
+    return { name: 'marketplace-detail', tab: route.tab, id: route.id, returnTo: route.returnTo, record: null, phase: phase === 'ready' ? 'ready' : phase, notice: null }
   }
-  return { name: 'marketplace-detail', tab: route.tab, id: route.id, returnTo: route.returnTo, record: result.data, phase: 'ready' }
+  return { name: 'marketplace-detail', tab: route.tab, id: route.id, returnTo: route.returnTo, record: result.data, phase: 'ready', notice: null }
 }
 
 function fromOne<T>(result: AdminResult<T>, present: (value: T) => View): View {
